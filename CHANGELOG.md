@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   The key can only be minted by a run that matches the OpaqAI-owned nuget.org policy: repository `OpaqAI/net-cid`, workflow `release.yml`, environment `nuget`, with the policy scoped to publishing new versions of `NetCid` only. The `nuget` environment now deploys only from `v*` tags. That adds to the existing tag/version guard and the `ref_type == 'tag'` gates, now also applied at job level ([#46](https://github.com/OpaqAI/net-cid/issues/46)).
 
+- `JcsCanonicalizer`'s unpaired-surrogate guard could be bypassed on the `JsonNode` path (fail-open, present since 1.6.0). Enumerating a parsed `JsonObject` whose member names collide only under `JsonNodeOptions.PropertyNameCaseInsensitive` (for example `"x"` and `"X"`) throws `ArgumentException`, and that stopped validation of the whole node. A lone surrogate elsewhere in the node was then written as U+FFFD, giving the same canonical bytes (and CID) as a legitimate `"\uFFFD"`. Validation now skips only the object it cannot enumerate. Its siblings are still checked, and the skipped object is checked from its parsed form. The same change makes a parsed object with exact duplicate names no longer hide a sibling's unpaired surrogate or excessive nesting: these now throw the specific `JcsFormatException` instead of a generic one. Found by adversarial review of [#69](https://github.com/OpaqAI/net-cid/pull/69).
+
 ## [1.6.0] - 2026-06-10
 
 ### Added

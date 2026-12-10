@@ -217,18 +217,6 @@ public static class JcsCanonicalizer
             // it to the same JcsFormatException the raw-string check produces.
             throw new JcsFormatException(UnpairedSurrogateMessage, ex);
         }
-        catch (ArgumentException)
-        {
-            // A parsed JsonObject lazily builds its backing dictionary on first enumeration and
-            // rejects duplicate member names with an ArgumentException — the only ArgumentException
-            // source in the walk above (NaN/±infinity and unpaired surrogates throw JcsFormatException,
-            // which is not an ArgumentException, so they propagate untouched). Don't translate it here:
-            // fall through to the write + parse + WriteElement path below so WriteObject reports the
-            // duplicate with its precise, key-naming message — the single source of truth the
-            // JsonElement overload also uses. A parsed JsonObject whose dictionary could not be built
-            // writes its original element, and JsonDocument.Parse keeps duplicates, so the offending
-            // member is guaranteed to reach (and trip) WriteObject (RFC 8785 / RFC 7493).
-        }
 
         // Write the node to UTF-8 JSON and re-parse it, so both overload families share the one
         // JsonElement walker. JsonNode.WriteTo and JsonDocument.Parse are reflection-free, so this is
@@ -246,10 +234,16 @@ public static class JcsCanonicalizer
 
             document = JsonDocument.Parse(buffer.WrittenMemory, DocumentOptions);
         }
-        catch (JsonException ex)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
-            // A JsonValue wrapping a CLR object that cannot be written (e.g. an object cycle) or
-            // whose written form nests past the depth limit.
+            // JsonException: a JsonValue wrapping a CLR object that cannot be written (e.g. an
+            // object cycle), or written JSON nested past the depth limit (the re-parse rejects it).
+            // InvalidOperationException: content of a parsed object that ValidateNode had to skip
+            // (see ValidateNode) holding an unpaired surrogate, or nested past Utf8JsonWriter's own
+            // depth limit. A parsed object whose dictionary could not be built writes its original
+            // element, and JsonDocument.Parse keeps duplicate names, so an exact duplicate still
+            // reaches WriteObject below and is reported with its key-naming message
+            // (RFC 8785 / RFC 7493).
             throw new JcsFormatException(
                 "JSON value cannot be serialized for canonicalization.", ex);
         }
@@ -323,6 +317,26 @@ public static class JcsCanonicalizer
         switch (node)
         {
             case JsonObject obj:
+                try
+                {
+                    // Enumerating a parsed JsonObject first builds its member dictionary, which
+                    // throws ArgumentException when member names collide: exact duplicates, or
+                    // names equal under JsonNodeOptions.PropertyNameCaseInsensitive. Force that
+                    // build here so a collision skips only THIS object; its siblings must still be
+                    // validated (PR #69 review: stopping the whole walk let a sibling's unpaired
+                    // surrogate be written as U+FFFD). A skipped object is entirely parsed
+                    // (element-backed) and cannot have been modified, so later stages still check
+                    // it: exact duplicates are rejected by WriteObject with the keyed message, an
+                    // unpaired surrogate or excessive depth fails the write or the re-parse, and
+                    // case-insensitive collisions are distinct names to JCS and canonicalize
+                    // normally.
+                    _ = obj.Count;
+                }
+                catch (ArgumentException)
+                {
+                    break;
+                }
+
                 foreach (var (key, child) in obj)
                 {
                     ThrowIfUnpairedSurrogate(key);

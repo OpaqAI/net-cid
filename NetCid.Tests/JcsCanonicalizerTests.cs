@@ -842,6 +842,90 @@ public sealed class JcsCanonicalizerTests
         Assert.Throws<JcsFormatException>(
             () => JcsCanonicalizer.Canonicalize(JsonNode.Parse("{\"a\":1,\"a\":2}"), sink));
     }
+
+    // --- An object that cannot be enumerated must not end validation of the rest of the tree
+    // (PR #69 review). Enumerating a parsed JsonObject throws ArgumentException when its member
+    // names collide: exact duplicates, or names equal under PropertyNameCaseInsensitive. Only that
+    // object may be skipped (later stages check it from its parsed form); its siblings still need
+    // the surrogate and depth checks, or a lone surrogate leaks as InvalidOperationException or,
+    // worse, is silently written as U+FFFD.
+
+    public static TheoryData<string> SurrogateBesideDuplicateKeyObject => new()
+    {
+        "{\"b\":{\"a\":1,\"a\":2},\"a\":\"\\ud800\"}",
+        "{\"b\":{\"a\":1,\"a\":2},\"a\":{\"\\udc00\":1}}",
+        "[{\"a\":1,\"a\":2},\"\\ud800\"]",
+    };
+
+    [Theory]
+    [MemberData(nameof(SurrogateBesideDuplicateKeyObject))]
+    public void Surrogate_Beside_Duplicate_Key_Object_Throws_JcsFormatException(string json)
+    {
+        Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(JsonNode.Parse(json)));
+        Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(JsonNode.Parse(json), new ArrayBufferWriter<byte>()));
+        Assert.Throws<JcsFormatException>(() => Cid.FromCanonicalJson(JsonNode.Parse(json)));
+    }
+
+    [Fact]
+    public void Raw_Surrogate_Beside_Case_Insensitive_Colliding_Object_Throws_JcsFormatException()
+    {
+        // Fail-open in 1.6.0: {"x","X"} collide only under the case-insensitive comparer, so
+        // nothing later rejects that object, and the sibling's lone surrogate was written as
+        // U+FFFD — the same bytes (and CID) as a legitimate "\uFFFD".
+        var caseInsensitive = new JsonNodeOptions { PropertyNameCaseInsensitive = true };
+
+        var value = new JsonObject
+        {
+            ["b"] = JsonNode.Parse("{\"x\":1,\"X\":2}", caseInsensitive),
+            ["a"] = JsonValue.Create("\uD800"),
+        };
+        var memberName = new JsonObject
+        {
+            ["b"] = JsonNode.Parse("{\"x\":1,\"X\":2}", caseInsensitive),
+            ["\uD800"] = 1,
+        };
+
+        Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(value));
+        Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(memberName));
+    }
+
+    [Theory]
+    [InlineData("{\"x\":\"\\ud800\",\"X\":2}")]
+    [InlineData("{\"x\":1,\"X\":2,\"\\udc00\":3}")]
+    public void Surrogate_Inside_Case_Insensitive_Colliding_Object_Throws_JcsFormatException(string json)
+    {
+        var node = JsonNode.Parse(json, new JsonNodeOptions { PropertyNameCaseInsensitive = true });
+
+        Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(node));
+    }
+
+    [Fact]
+    public void Case_Insensitive_Colliding_Object_Canonicalizes_Like_JsonElement()
+    {
+        // "x" and "X" are distinct member names to JCS (RFC 8785 compares UTF-16 code units),
+        // so the object canonicalizes normally, exactly as the JsonElement overload does.
+        const string json = "{\"x\":1,\"X\":2}";
+        var node = JsonNode.Parse(json, new JsonNodeOptions { PropertyNameCaseInsensitive = true });
+
+        Assert.Equal("{\"X\":2,\"x\":1}", Canon(node));
+        Assert.Equal(CanonElement(json), Canon(node));
+    }
+
+    [Theory]
+    [InlineData(1000)]
+    [InlineData(5000)]
+    public void Deep_Nesting_Beside_Or_Inside_Duplicate_Key_Object_Throws_JcsFormatException(int depth)
+    {
+        // Utf8JsonWriter's default MaxDepth is 1000; reaching it throws InvalidOperationException.
+        var deep = new string('[', depth) + new string(']', depth);
+        var parse = new JsonDocumentOptions { MaxDepth = depth + 10 };
+
+        var beside = JsonNode.Parse("{\"b\":{\"a\":1,\"a\":2},\"a\":" + deep + "}", documentOptions: parse);
+        var inside = JsonNode.Parse("{\"a\":1,\"a\":2,\"c\":" + deep + "}", documentOptions: parse);
+
+        Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(beside));
+        Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(inside));
+    }
 }
 
 internal sealed record JcsTestPayload(string FirstName, double Amount);
