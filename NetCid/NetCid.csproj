@@ -12,8 +12,8 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <RepositoryType>git</RepositoryType>
-    <RepositoryUrl>https://github.com/moisesja/net-cid</RepositoryUrl>
-    <PackageProjectUrl>https://github.com/moisesja/net-cid</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/OpaqAI/net-cid</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/OpaqAI/net-cid</PackageProjectUrl>
     <Deterministic>true</Deterministic>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <EmbedUntrackedSources>true</EmbedUntrackedSources>

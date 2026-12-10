@@ -2,6 +2,8 @@
 
 `NetCid` is a C# (`net10.0`) implementation of the [various specifications](SPECIFICATIONS.md).
 
+NetCid is open source under the [Apache License 2.0](LICENSE) and is sponsored by [OpaqAI](https://github.com/OpaqAI).
+
 ## Features
 
 - CIDv0 and CIDv1 parsing, encoding, and round-tripping

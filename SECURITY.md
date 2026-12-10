@@ -2,7 +2,7 @@
 
 ## Reporting a Vulnerability
 
-Please report vulnerabilities privately through your repository's security advisory process.
+Please report vulnerabilities privately through GitHub's private vulnerability reporting: open a draft advisory at <https://github.com/OpaqAI/net-cid/security/advisories/new>. Do not open a public issue for a suspected vulnerability.
 
 Include:
 
