@@ -5,7 +5,7 @@
     <LangVersion>latest</LangVersion>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <PackageId>NetCid</PackageId>
-    <Version>1.6.1</Version>
+    <Version>1.7.0</Version>
     <Authors>NetCid Contributors</Authors>
     <Description>Multiformats CID implementation for .NET.</Description>
     <PackageTags>cid;multiformats;ipfs;multibase;multicodec;multihash</PackageTags>
@@ -23,11 +23,13 @@
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
     <!-- Public-API breaking-change guard (#49): dotnet pack compares this package's API
          surface against the LAST PUBLISHED nuget.org version and fails on an undocumented
-         break. Intentional breaks are recorded in CompatibilitySuppressions.xml. On each
-         release: bump the baseline to the version just shipped and clear the suppressions.
+         break. Intentional breaks are recorded in CompatibilitySuppressions.xml (generate it
+         with `dotnet pack -p:ApiCompatGenerateSuppressionFile=true`; absent when there are
+         none). On each release: bump the baseline to the version just shipped and clear the
+         suppressions (package validation fails on suppressions the new baseline no longer needs).
          Note: APIs added after the baseline version are not protected until the bump. -->
     <EnablePackageValidation>true</EnablePackageValidation>
-    <PackageValidationBaselineVersion>1.5.0</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion>1.6.0</PackageValidationBaselineVersion>
   </PropertyGroup>
 
   <ItemGroup>
