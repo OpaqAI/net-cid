@@ -10,9 +10,11 @@ permissions:
   contents: read
 
 jobs:
-  publish:
+  # Builds, tests, verifies the tag and packs. Runs repository and third-party package
+  # code (MSBuild targets, test frameworks), so it deliberately has NO id-token permission
+  # and no access to the nuget environment: nothing in this job can mint a publish key.
+  build:
     runs-on: ubuntu-latest
-    environment: nuget
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -57,19 +59,64 @@ jobs:
         if: github.ref_type == 'tag'
         run: dotnet pack NetCid/NetCid.csproj -c Release --no-build -o artifacts --tl:off
 
-      - name: Publish NuGet Packages
+      - name: Upload packages
         if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: artifacts/*
+          if-no-files-found: error
+
+  # Publishes the already-built packages. Runs no repository code: it only downloads the
+  # build job's artifact (digest-checked; a mismatch fails the run), exchanges the GitHub
+  # OIDC token for a short-lived nuget.org key, and pushes.
+  publish:
+    needs: build
+    # Third ref_type gate (#46), at job level, on top of the build job's guard and step gates.
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    # The nuget.org Trusted Publishing policy is pinned to this environment, and the
+    # environment only deploys from v* tags (repo setting), so a branch run cannot mint a key.
+    environment: nuget
+    permissions:
+      id-token: write # GitHub OIDC token, exchanged by NuGet/login for a 1-hour nuget.org API key
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: artifacts
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      # NuGet Trusted Publishing: no long-lived API key is stored in the repo. The GitHub
+      # OIDC token can be exchanged only once, for a temporary nuget.org API key valid for
+      # one hour. Only a run matching the nuget.org policy (owner OpaqAI; repo net-cid,
+      # release.yml, environment nuget; scoped to new versions of NetCid) can obtain one.
+      # Requested immediately before the push so it cannot expire mid-release.
+      # `user` is the nuget.org profile name of the OpaqAI member who created the policy.
+      - name: NuGet login (Trusted Publishing)
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: moisesja
+
+      - name: Publish NuGet Packages
         env:
-          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: |
+          # One push publishes the .nupkg and then its adjacent .snupkg (NuGet pushes
+          # symbols that sit next to the package unless --no-symbols is passed). Do NOT add
+          # a second push of *.snupkg: it re-sends the same symbols, which nuget.org can
+          # reject (HTTP 409) while the first upload is still validating. That turned the
+          # v1.6.0 release red after the package had already been published.
           # No --skip-duplicate: re-publishing an already-published version must fail
           # loudly (NuGet 409) rather than exit 0, preserving the fail-fast intent of
-          # the tag/version guard (#46). If a partial publish ever needs a retry after
-          # the .nupkg landed but the .snupkg did not, push the .snupkg manually.
+          # the tag/version guard (#46). For recovering a partially failed release, see
+          # README "If a release fails".
           dotnet nuget push "artifacts/*.nupkg" \
-            --api-key "$NUGET_API_KEY" \
-            --source "https://api.nuget.org/v3/index.json"
-
-          dotnet nuget push "artifacts/*.snupkg" \
             --api-key "$NUGET_API_KEY" \
             --source "https://api.nuget.org/v3/index.json"
