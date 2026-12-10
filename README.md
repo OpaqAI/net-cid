@@ -141,6 +141,12 @@ References:
 - https://github.com/multiformats/cid
 - https://multiformats.readthedocs.io/en/latest/api/multiformats.cid.html
 
+## Trimming and native AOT
+
+NetCid works in trimmed and native AOT apps, and in .NET 10 file-based apps, where reflection-based System.Text.Json serialization is disabled. `JcsCanonicalizer` canonicalizes a `JsonNode` exactly as `node.ToJsonString()` writes it. A `JsonValue` that wraps a CLR object is therefore written with the metadata it was created with. In a trimmed or AOT app, create such a value from a source-generated context, for example `JsonValue.Create(value, MyJsonContext.Default.MyType)`. Parsed JSON and nodes built from primitives need nothing extra.
+
+CI's `aot-smoke` job publishes `NetCid.AotSmokeTest` with native AOT, compiling all of NetCid, and fails on any trim or AOT warning. It then runs the binary, which checks known-answer canonical bytes.
+
 ## Development
 
 ```bash
@@ -148,6 +154,10 @@ dotnet restore NetCid.sln
 dotnet build NetCid.sln -c Release
 dotnet test NetCid.Tests/NetCid.Tests.csproj -c Release
 dotnet test NetCid.IntegrationTests/NetCid.IntegrationTests.csproj -c Release
+
+# Native AOT smoke test (not part of NetCid.sln; needs the native AOT prerequisites, e.g. clang)
+dotnet publish NetCid.AotSmokeTest -c Release -o artifacts/aot-smoke
+artifacts/aot-smoke/NetCid.AotSmokeTest
 ```
 
 ## Examples

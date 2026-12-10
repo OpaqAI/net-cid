@@ -21,16 +21,24 @@ namespace NetCid;
 /// </para>
 /// <para>
 /// Strings (and object member names) must be well-formed UTF-16. An unpaired surrogate has no
-/// UTF-8 representation; rather than let <see cref="JsonSerializer"/> silently substitute U+FFFD
+/// UTF-8 representation; rather than let System.Text.Json silently substitute U+FFFD
 /// — which would collapse two distinct malformed inputs to identical bytes — it throws
 /// <see cref="JcsFormatException"/>. Valid surrogate pairs and a legitimate U+FFFD are unaffected.
 /// This guard covers parsed input (<see cref="JsonElement"/>, <see cref="JsonNode.Parse(string,JsonNodeOptions?,JsonDocumentOptions)"/>)
 /// and <see cref="JsonValue"/> nodes built from <see langword="string"/> or <see langword="char"/>
 /// primitives. A <see cref="JsonValue"/> wrapping an arbitrary CLR object (e.g.
-/// <c>JsonValue.Create(someObject)</c>, a dictionary, or a collection) is expanded by
-/// <see cref="JsonSerializer"/>, which substitutes U+FFFD <em>before</em> this validation can
+/// <c>JsonValue.Create(someObject)</c>, a dictionary, or a collection) is serialized by
+/// System.Text.Json, which substitutes U+FFFD <em>before</em> this validation can
 /// inspect its members; when canonicalizing untrusted UTF-16, pass parsed JSON or primitive-built
 /// nodes rather than a node wrapping a raw CLR object.
+/// </para>
+/// <para>
+/// Every overload is reflection-free and safe to use in trimmed and native AOT applications.
+/// A <see cref="JsonNode"/> is canonicalized exactly as <see cref="JsonNode.ToJsonString(JsonSerializerOptions?)"/>
+/// would write it: a <see cref="JsonValue"/> wrapping a CLR object is serialized with the
+/// <see cref="System.Text.Json.Serialization.Metadata.JsonTypeInfo"/> it was created with, including
+/// that metadata's naming policy and converters. In a trimmed or native AOT application, create such
+/// values with source-generated metadata, e.g. <c>JsonValue.Create(value, MyContext.Default.MyType)</c>.
 /// </para>
 /// <para>
 /// Object member names must be unique. RFC 8785 builds on I-JSON (RFC 7493 §2.3), which
@@ -67,12 +75,11 @@ public static class JcsCanonicalizer
     private const int MaxDepth = 64;
 
     // Make our depth guard the single source of truth: validation already rejects anything
-    // past MaxDepth, so the serializer only ever sees depth ≤ MaxDepth. The +1 of headroom
-    // guarantees a value at exactly MaxDepth is never rejected by System.Text.Json's own
-    // default depth limit with a different (non-JcsFormatException) error. MaxDepth is the
-    // only changed option, so the produced document — and thus the canonical bytes — is
-    // identical to the default-options serialization.
-    private static readonly JsonSerializerOptions SerializeOptions = new() { MaxDepth = MaxDepth + 1 };
+    // past MaxDepth, so the re-parse of a validated node only ever sees depth ≤ MaxDepth. The +1
+    // of headroom guarantees a value at exactly MaxDepth is never rejected by System.Text.Json's
+    // own default depth limit with a different error. MaxDepth is the only changed option, so the
+    // parsed document — and thus the canonical bytes — is unaffected.
+    private static readonly JsonDocumentOptions DocumentOptions = new() { MaxDepth = MaxDepth + 1 };
 
     /// <summary>
     /// Canonicalize <paramref name="node"/> per RFC 8785. A <see langword="null"/>
@@ -193,12 +200,12 @@ public static class JcsCanonicalizer
         }
 
         // JsonNode may wrap raw .NET doubles/floats holding NaN/±infinity, or strings and member
-        // names containing unpaired UTF-16 surrogates. The default System.Text.Json serializer
-        // would silently rewrite a surrogate to U+FFFD (collapsing distinct malformed inputs to
-        // identical bytes) or throw a non-JCS exception; surface a JcsFormatException instead so
-        // callers can handle it uniformly. This walk runs first, so its depth guard protects the
-        // serialize step below from overflowing on a deeply nested node, and it inspects raw
-        // strings before serialization can mangle them.
+        // names containing unpaired UTF-16 surrogates. Writing the node to JSON would silently
+        // rewrite a surrogate to U+FFFD (collapsing distinct malformed inputs to identical bytes)
+        // or throw a non-JCS exception; surface a JcsFormatException instead so callers can handle
+        // it uniformly. This walk runs first, so its depth guard protects the write step below
+        // from overflowing on a deeply nested node, and it inspects raw strings before writing
+        // can mangle them.
         try
         {
             ValidateNode(node, 0);
@@ -216,20 +223,33 @@ public static class JcsCanonicalizer
             // rejects duplicate member names with an ArgumentException — the only ArgumentException
             // source in the walk above (NaN/±infinity and unpaired surrogates throw JcsFormatException,
             // which is not an ArgumentException, so they propagate untouched). Don't translate it here:
-            // fall through
-            // to the serialize + WriteElement path below so WriteObject reports the duplicate with
-            // its precise, key-naming message — the single source of truth the JsonElement overload
-            // also uses. SerializeToDocument preserves duplicates, so the offending member is
-            // guaranteed to reach (and trip) WriteObject (RFC 8785 / RFC 7493).
+            // fall through to the write + parse + WriteElement path below so WriteObject reports the
+            // duplicate with its precise, key-naming message — the single source of truth the
+            // JsonElement overload also uses. A parsed JsonObject whose dictionary could not be built
+            // writes its original element, and JsonDocument.Parse keeps duplicates, so the offending
+            // member is guaranteed to reach (and trip) WriteObject (RFC 8785 / RFC 7493).
         }
 
+        // Write the node to UTF-8 JSON and re-parse it, so both overload families share the one
+        // JsonElement walker. JsonNode.WriteTo and JsonDocument.Parse are reflection-free, so this is
+        // safe under trimming and native AOT (#65); JsonSerializer.SerializeToDocument was not. A
+        // JsonValue wrapping a CLR object is written with the JsonTypeInfo it was created with,
+        // exactly as node.ToJsonString() writes it.
         JsonDocument document;
         try
         {
-            document = JsonSerializer.SerializeToDocument(node, SerializeOptions);
+            var buffer = new ArrayBufferWriter<byte>();
+            using (var jsonWriter = new Utf8JsonWriter(buffer))
+            {
+                node.WriteTo(jsonWriter);
+            }
+
+            document = JsonDocument.Parse(buffer.WrittenMemory, DocumentOptions);
         }
         catch (JsonException ex)
         {
+            // A JsonValue wrapping a CLR object that cannot be written (e.g. an object cycle) or
+            // whose written form nests past the depth limit.
             throw new JcsFormatException(
                 "JSON value cannot be serialized for canonicalization.", ex);
         }

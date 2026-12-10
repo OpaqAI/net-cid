@@ -3,6 +3,8 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 
 namespace NetCid.Tests;
 
@@ -305,13 +307,24 @@ public sealed class JcsCanonicalizerTests
         Assert.Equal(first, second);
     }
 
-    [Fact]
-    public void JsonElement_Overload_Matches_JsonNode_Overload()
+    // The JsonNode overloads write the node to JSON and re-parse it before walking the element
+    // (#65), so for any parsed document the two overload families must agree byte-for-byte.
+    [Theory]
+    [InlineData("{\"b\":2,\"a\":{\"y\":2,\"x\":1}}")]
+    // RFC 8785 §3.2.2 sample.
+    [InlineData("{\"numbers\":[333333333.33333329,1E30,4.50,2e-3,0.000000000000000000000000001],\"string\":\"\\u20ac$\\u000F\\u000aA'\\u0042\\u0022\\u005c\\\\\\\"\\/\",\"literals\":[null,true,false]}")]
+    // Short escapes, control characters, solidus, and U+2028/U+2029 (not escaped by JCS).
+    [InlineData("[\"\\u0000\\u001f\\\"\\\\/\\b\\f\\n\\r\\t\",\"\\u2028\\u2029\"]")]
+    // Member names sort by UTF-16 code unit: U+1F600 (D83D DE00) sorts before U+FB33.
+    [InlineData("{\"\\ufb33\":1,\"😀\":\"\\ud83d\\ude00\",\"é\":\"€\",\"\":0}")]
+    // Integer fast path, the ±2^53 boundary, and the IEEE-754 path.
+    [InlineData("[0,-0,1e21,1e-7,5e-324,1.7976931348623157e308,9007199254740992,9007199254740993,-9007199254740993,18446744073709551615,123456789012345678901234567890]")]
+    [InlineData("{\"a\":[],\"b\":{},\"c\":[null,true,false],\"d\":\"\"}")]
+    public void JsonElement_Overload_Matches_JsonNode_Overload(string raw)
     {
-        const string raw = "{\"b\":2,\"a\":{\"y\":2,\"x\":1}}";
         var fromNode = JcsCanonicalizer.Canonicalize(JsonNode.Parse(raw));
         var fromElement = Encoding.UTF8.GetBytes(CanonElement(raw));
-        Assert.Equal(fromNode, fromElement);
+        Assert.Equal(fromElement, fromNode);
     }
 
     [Fact]
@@ -369,7 +382,7 @@ public sealed class JcsCanonicalizerTests
     public void WrappedClrObject_NaN_Infinity_Throws_JcsFormatException(double value)
     {
         // ValidateNode cannot see inside a JsonValue wrapping a raw CLR object, so the NaN/∞
-        // surfaces from JsonSerializer.SerializeToDocument as an ArgumentException; it must be
+        // surfaces from System.Text.Json's writer as an ArgumentException; it must be
         // translated to JcsFormatException like every other unrepresentable-number path —
         // the XML docs promise JcsFormatException unconditionally. Fails closed either way;
         // only the exception type was wrong. See issue #47.
@@ -401,7 +414,7 @@ public sealed class JcsCanonicalizerTests
     [Fact]
     public void WrappedClrObject_NestedNaN_Throws_JcsFormatException()
     {
-        // The NaN can hide arbitrarily deep in the wrapped object graph; SerializeToDocument
+        // The NaN can hide arbitrarily deep in the wrapped object graph; writing the node
         // still trips on it, and the translation must hold. See issue #47.
         JsonNode node = JsonValue.Create(new Dictionary<string, object?>
         {
@@ -420,6 +433,58 @@ public sealed class JcsCanonicalizerTests
         var bytes = JcsCanonicalizer.Canonicalize(node);
 
         Assert.Equal("{\"amount\":1.5}", Encoding.UTF8.GetString(bytes));
+    }
+
+    [Fact]
+    public void WrappedClrObject_IsWrittenWithItsOwnJsonTypeInfo()
+    {
+        // A JsonValue wrapping a CLR object is canonicalized as node.ToJsonString() writes it:
+        // with the metadata it was created with, here a camelCase source-generated context.
+        // 1.6.0 re-resolved the type through default reflection metadata and produced
+        // {"Amount":2.5,"FirstName":"Ada"}, ignoring the caller's contract and failing under
+        // native AOT. See issue #65.
+        JsonNode node = JsonValue.Create(new JcsTestPayload("Ada", 2.5), CamelCaseJcsTestContext.Default.JcsTestPayload)!;
+
+        Assert.Equal("{\"amount\":2.5,\"firstName\":\"Ada\"}", Canon(node));
+        Assert.Equal(Canon(node.ToJsonString()), Canon(node));
+    }
+
+    [Fact]
+    public void WrappedClrObject_NestedPastDepthLimit_Throws_JcsFormatException()
+    {
+        // 60 levels of JsonArray around a CLR value that adds 10 more: the written JSON exceeds
+        // the depth limit, which ValidateNode cannot see from outside the CLR object.
+        object value = 1;
+        for (var i = 0; i < 10; i++)
+        {
+            value = new List<object> { value };
+        }
+
+        JsonNode node = JsonValue.Create(value)!;
+        for (var i = 0; i < 60; i++)
+        {
+            node = new JsonArray(node);
+        }
+
+        Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(node));
+    }
+
+    [Fact]
+    public void WrappedClrObject_WithRaisedMaxDepth_FarPastLimit_Throws_JcsFormatException()
+    {
+        // The CLR value is written with its own metadata (#65), so a caller-raised MaxDepth lets
+        // it nest far past our limit — and past Utf8JsonWriter's default of 1000. The result must
+        // still be the documented JcsFormatException, not a writer exception or a crash.
+        var options = new JsonSerializerOptions { MaxDepth = 5000, TypeInfoResolver = new DefaultJsonTypeInfoResolver() };
+        object value = 1;
+        for (var i = 0; i < 1200; i++)
+        {
+            value = new List<object> { value };
+        }
+
+        JsonNode node = JsonValue.Create(value, (JsonTypeInfo<object>)options.GetTypeInfo(typeof(object)))!;
+
+        Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(node));
     }
 
     // RFC 8785 §3.2.2.3 vector table — every row in issue #13's vector table must round-trip.
@@ -778,3 +843,9 @@ public sealed class JcsCanonicalizerTests
             () => JcsCanonicalizer.Canonicalize(JsonNode.Parse("{\"a\":1,\"a\":2}"), sink));
     }
 }
+
+internal sealed record JcsTestPayload(string FirstName, double Amount);
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(JcsTestPayload))]
+internal sealed partial class CamelCaseJcsTestContext : JsonSerializerContext;
