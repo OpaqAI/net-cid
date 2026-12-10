@@ -174,7 +174,18 @@ See `contributors.md` for contributor workflow, quality checklist, and PR expect
 - Security workflows: `.github/workflows/security.yml`, `.github/workflows/codeql.yml`
 - NuGet publish workflow: `.github/workflows/release.yml`
 
-`release.yml` pushes packages when a tag like `v1.2.3` is pushed (or manual dispatch against such a tag). It authenticates with [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing): GitHub's OIDC token is exchanged for a short-lived nuget.org API key, so no long-lived key is stored in the repository. The matching nuget.org policy is owned by the OpaqAI organization (repository `OpaqAI/net-cid`, workflow `release.yml`, environment `nuget`), and the `nuget` environment only deploys from `v*` tags.
+`release.yml` pushes packages when a tag like `v1.2.3` is pushed (or manual dispatch against such a tag). It authenticates with [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing): GitHub's OIDC token can be exchanged only once, for a temporary nuget.org API key valid for one hour, so no long-lived key is stored in the repository. The matching nuget.org policy is owned by the OpaqAI organization (repository `OpaqAI/net-cid`, workflow `release.yml`, environment `nuget`) and is scoped to publishing new versions of `NetCid` only. The `nuget` environment only deploys from `v*` tags.
+
+The workflow has two jobs:
+- `build` tests and packs, with no publishing rights.
+- `publish` downloads the packed artifact, gets the key and runs a single `dotnet nuget push`, which uploads the `.nupkg` and then its `.snupkg`.
+
+### If a release fails
+
+A re-run always executes the workflow as it was at the tag's commit. Reverting a workflow change on `main` affects only future tags, so recover the failed tag like this:
+
+1. **Nothing was published:** for example `NuGet/login` was rejected, or the push failed before the package landed. Fix the cause (usually the nuget.org Trusted Publishing policy), then use **Re-run failed jobs** on that run. Only `publish` runs again, with the same packed artifact.
+2. **The package was published but the job is red:** do **not** re-run, because the duplicate version fails by design. Check the symbols: symbol validation usually takes under 15 minutes, and a failed validation shows an error on the nuget.org package page and is emailed to the owners. If the symbols are missing, download the run's `packages` artifact and push only the `.snupkg` (NuGet documents `nuget push NetCid.<version>.snupkg`). Use a temporary nuget.org API key scoped to `NetCid`, and revoke it afterwards.
 
 ## Security
 

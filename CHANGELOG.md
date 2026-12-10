@@ -16,13 +16,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The repository moved from `github.com/moisesja/net-cid` to [`github.com/OpaqAI/net-cid`](https://github.com/OpaqAI/net-cid), sponsored by OpaqAI. The package's `RepositoryUrl` / `PackageProjectUrl` (and therefore its SourceLink and nuget.org project links) now point to the new location, and changelog links were updated. Old GitHub URLs redirect. Nothing else changes: the package ID, namespaces, public API and Apache-2.0 license are unchanged, and copyright stays with the project's authors.
 - Documentation-only hardening against multicodec/multihash misuse (no behavioral changes, no deprecations): XML docs on `Multibase.Encode`/`EncodeBase58Btc`/`DecodeBase58Btc` now call out the opposite `includePrefix` defaults and the bare-vs-multibase distinction; `Multicodec.Prefix` docs state its output is multicodec-tagged data, not a multihash (33 vs 34 bytes for SHA-256), and route digest callers to `Multihash` and key callers to `Multikey`; README gained a "Multihash vs Multicodec.Prefix, and bare vs multibase base58btc" section with the known-answer vector; the multihash and multibase examples demonstrate the distinction. Prompted by the did:webvh SCID misuse in [net-did#95](https://github.com/moisesja/net-did/issues/95) ([#62](https://github.com/OpaqAI/net-cid/issues/62)).
 
+### Fixed
+
+- The release workflow pushed the symbol package twice. `dotnet nuget push *.nupkg` already uploads the adjacent `.snupkg`, and a second `push *.snupkg` re-sent the same symbols, which nuget.org can reject with HTTP 409 while the first upload is still validating. That is why the v1.6.0 release run failed even though 1.6.0 and its symbols were published. The workflow now pushes once; duplicate-version failures still fail the job. The README gained an "If a release fails" recovery guide.
+
 ### Security
 
 - The release workflow now publishes with [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing) instead of a stored, long-lived `NUGET_API_KEY` secret. The workflow is split into two jobs:
   - A `build` job restores, builds, tests, verifies the tag and packs. It has no `id-token` permission and no access to the `nuget` environment, so the repository and third-party package code it runs (MSBuild targets, test frameworks) cannot mint a publish key. Previously the API key was limited to the push step, and the split keeps the same separation.
-  - A `publish` job runs no repository code. It downloads the digest-checked package artifact, requests a GitHub OIDC token (`id-token: write`), uses `NuGet/login` to exchange it for a single-use nuget.org API key valid for one hour, and pushes.
+  - A `publish` job runs no repository code. It downloads the digest-checked package artifact, requests a GitHub OIDC token (`id-token: write`), uses `NuGet/login` to exchange it for a temporary nuget.org API key valid for one hour, and pushes. The OIDC token can be exchanged only once; the resulting key is used for both the package and its symbols.
 
-  The key can only be minted by a run that matches the OpaqAI-owned nuget.org policy: repository `OpaqAI/net-cid`, workflow `release.yml`, environment `nuget`. The `nuget` environment now deploys only from `v*` tags. That adds to the existing tag/version guard and the `ref_type == 'tag'` gates, now also applied at job level ([#46](https://github.com/OpaqAI/net-cid/issues/46)).
+  The key can only be minted by a run that matches the OpaqAI-owned nuget.org policy: repository `OpaqAI/net-cid`, workflow `release.yml`, environment `nuget`, with the policy scoped to publishing new versions of `NetCid` only. The `nuget` environment now deploys only from `v*` tags. That adds to the existing tag/version guard and the `ref_type == 'tag'` gates, now also applied at job level ([#46](https://github.com/OpaqAI/net-cid/issues/46)).
 
 ## [1.6.0] - 2026-06-10
 

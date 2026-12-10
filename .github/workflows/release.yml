@@ -92,10 +92,11 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      # NuGet Trusted Publishing: no long-lived API key is stored in the repo. The OIDC
-      # token is exchanged for a short-lived (1 hour, single-mint) key that only a workflow
-      # matching the nuget.org policy (owner OpaqAI, repo net-cid, release.yml, env nuget)
-      # can obtain. Requested immediately before the push so it cannot expire mid-release.
+      # NuGet Trusted Publishing: no long-lived API key is stored in the repo. The GitHub
+      # OIDC token can be exchanged only once, for a temporary nuget.org API key valid for
+      # one hour. Only a run matching the nuget.org policy (owner OpaqAI; repo net-cid,
+      # release.yml, environment nuget; scoped to new versions of NetCid) can obtain one.
+      # Requested immediately before the push so it cannot expire mid-release.
       # `user` is the nuget.org profile name of the OpaqAI member who created the policy.
       - name: NuGet login (Trusted Publishing)
         id: login
@@ -107,14 +108,15 @@ jobs:
         env:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: |
+          # One push publishes the .nupkg and then its adjacent .snupkg (NuGet pushes
+          # symbols that sit next to the package unless --no-symbols is passed). Do NOT add
+          # a second push of *.snupkg: it re-sends the same symbols, which nuget.org can
+          # reject (HTTP 409) while the first upload is still validating. That turned the
+          # v1.6.0 release red after the package had already been published.
           # No --skip-duplicate: re-publishing an already-published version must fail
           # loudly (NuGet 409) rather than exit 0, preserving the fail-fast intent of
-          # the tag/version guard (#46). If a partial publish ever needs a retry after
-          # the .nupkg landed but the .snupkg did not, push the .snupkg manually.
+          # the tag/version guard (#46). For recovering a partially failed release, see
+          # README "If a release fails".
           dotnet nuget push "artifacts/*.nupkg" \
-            --api-key "$NUGET_API_KEY" \
-            --source "https://api.nuget.org/v3/index.json"
-
-          dotnet nuget push "artifacts/*.snupkg" \
             --api-key "$NUGET_API_KEY" \
             --source "https://api.nuget.org/v3/index.json"
