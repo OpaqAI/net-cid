@@ -174,7 +174,7 @@ See `contributors.md` for contributor workflow, quality checklist, and PR expect
 - Security workflows: `.github/workflows/security.yml`, `.github/workflows/codeql.yml`
 - NuGet publish workflow: `.github/workflows/release.yml`
 
-`release.yml` pushes packages when a tag like `v1.2.3` is pushed (or manual dispatch) and requires `NUGET_API_KEY` repository secret.
+`release.yml` pushes packages when a tag like `v1.2.3` is pushed (or manual dispatch against such a tag). It authenticates with [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing): GitHub's OIDC token is exchanged for a short-lived nuget.org API key, so no long-lived key is stored in the repository. The matching nuget.org policy is owned by the OpaqAI organization (repository `OpaqAI/net-cid`, workflow `release.yml`, environment `nuget`), and the `nuget` environment only deploys from `v*` tags.
 
 ## Security
 
