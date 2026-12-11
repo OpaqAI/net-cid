@@ -5,7 +5,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.6.1] - 2026-07-12
+## [1.7.0] - 2026-12-10
+
+This release was staged as 1.6.1 until it shipped. It is numbered 1.7.0 because `Multihash.EncodeBase58Btc` is new public API, a MINOR change under Semantic Versioning.
 
 ### Added
 
@@ -14,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Package validation baseline raised from `1.5.0` to `1.6.0`, the last published version, so `dotnet pack` now guards the entire 1.6.0 public API. `NetCid/CompatibilitySuppressions.xml` was removed: its only entry excused the 1.5→1.6 `Cid.FromCanonicalJson` break, and package validation fails on suppressions the new baseline no longer needs. Against `1.6.0`, 1.7.0 only adds API and passes with no suppressions ([#49](https://github.com/OpaqAI/net-cid/issues/49)).
 - The repository moved from `github.com/moisesja/net-cid` to [`github.com/OpaqAI/net-cid`](https://github.com/OpaqAI/net-cid), sponsored by OpaqAI. The package's `RepositoryUrl` / `PackageProjectUrl` (and therefore its SourceLink and nuget.org project links) now point to the new location, and changelog links were updated. Old GitHub URLs redirect. Nothing else changes: the package ID, namespaces, public API and Apache-2.0 license are unchanged, and copyright stays with the project's authors.
 - Documentation-only hardening against multicodec/multihash misuse (no behavioral changes, no deprecations): XML docs on `Multibase.Encode`/`EncodeBase58Btc`/`DecodeBase58Btc` now call out the opposite `includePrefix` defaults and the bare-vs-multibase distinction; `Multicodec.Prefix` docs state its output is multicodec-tagged data, not a multihash (33 vs 34 bytes for SHA-256), and route digest callers to `Multihash` and key callers to `Multikey`; README gained a "Multihash vs Multicodec.Prefix, and bare vs multibase base58btc" section with the known-answer vector; the multihash and multibase examples demonstrate the distinction. Prompted by the did:webvh SCID misuse in [net-did#95](https://github.com/moisesja/net-did/issues/95) ([#62](https://github.com/OpaqAI/net-cid/issues/62)).
 - A `JsonValue` wrapping a CLR object (`JsonValue.Create(someObject, …)`) is now canonicalized exactly as `node.ToJsonString()` writes it: with the `JsonTypeInfo` the value was created with, including its naming policy and converters. Before, `JcsCanonicalizer` re-resolved the type through default reflection metadata, so a value created from, for example, a camelCase source-generated context canonicalized as `{"Amount":2.5}` instead of `{"amount":2.5}`. Canonical bytes, and therefore CIDs, change only for such values created with non-default metadata; parsed JSON and nodes built from primitives are byte-identical to 1.6.0. Because that metadata's own depth limit (64 by default) counts the depth at which the value sits, a CLR-object value nested within a few levels of the 64-level limit now throws `JcsFormatException` instead of canonicalizing. A converter that writes raw JSON containing an escaped unpaired surrogate is rejected with `JcsFormatException` ([#65](https://github.com/OpaqAI/net-cid/issues/65)).
@@ -43,7 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- SDK-native package validation (`EnablePackageValidation` + `PackageValidationBaselineVersion`) in `NetCid.csproj`: every `dotnet pack` — including the CI `build-test-pack` job on each PR — now compares the public API surface against the last **published** nuget.org version and fails on an undocumented breaking change. The baseline is `1.5.0` (note: `1.6.0` exists in the csproj/CHANGELOG but was never published to nuget.org). The single intentional 1.6.0-era break — `Cid.FromCanonicalJson` gaining the optional `maxOutputBytes` parameter ([#16](https://github.com/OpaqAI/net-cid/issues/16)), already documented as potentially breaking — is recorded in the new `NetCid/CompatibilitySuppressions.xml`. Release checklist: after shipping a version, bump the baseline to it and clear the suppressions ([#49](https://github.com/OpaqAI/net-cid/issues/49)).
+- SDK-native package validation (`EnablePackageValidation` + `PackageValidationBaselineVersion`) in `NetCid.csproj`: every `dotnet pack` — including the CI `build-test-pack` job on each PR — now compares the public API surface against the last **published** nuget.org version and fails on an undocumented breaking change. The baseline is `1.5.0`. (Correction: this note originally said `1.6.0` was never published to nuget.org. It was published on 2026-06-10, but its release run failed afterwards on a duplicate symbols push, which made it look unpublished. The baseline moved to `1.6.0` in 1.7.0.) The single intentional 1.6.0-era break — `Cid.FromCanonicalJson` gaining the optional `maxOutputBytes` parameter ([#16](https://github.com/OpaqAI/net-cid/issues/16)), already documented as potentially breaking — is recorded in the new `NetCid/CompatibilitySuppressions.xml`. Release checklist: after shipping a version, bump the baseline to it and clear the suppressions ([#49](https://github.com/OpaqAI/net-cid/issues/49)).
 
 ### Fixed
 
@@ -142,8 +145,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - SHA-256 and SHA-512 multihash support
 - Core multicodec constants (raw, dag-pb, dag-cbor, etc.)
 
-[Unreleased]: https://github.com/OpaqAI/net-cid/compare/v1.6.1...HEAD
-[1.6.1]: https://github.com/OpaqAI/net-cid/compare/v1.6.0...v1.6.1
+[Unreleased]: https://github.com/OpaqAI/net-cid/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/OpaqAI/net-cid/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/OpaqAI/net-cid/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/OpaqAI/net-cid/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/OpaqAI/net-cid/compare/v1.3.0...v1.4.0
