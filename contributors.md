@@ -48,7 +48,9 @@ dotnet run --project examples/block-interface/BlockInterfaceExample.csproj -c Re
 
 All package versions live in `Directory.Packages.props` (NuGet Central Package Management). Do not add `Version="..."` back onto `<PackageReference>` entries — that's an error under CPM.
 
-Every workflow restores with `dotnet restore NetCid.sln --locked-mode`. CI therefore fails with `NU1004` if any `Directory.Packages.props` version no longer matches the resolved entries in the committed `packages.lock.json` files.
+CI restores in locked mode. The workflows run `dotnet restore NetCid.sln --locked-mode`, and the `aot-smoke` job publishes with `-p:RestoreLockedMode=true`. Locked mode fails with `NU1004` if a `Directory.Packages.props` version no longer matches the `requested` version recorded in a committed `packages.lock.json`.
+
+Locked mode does not re-check `resolved` versions. It accepts any resolved version that satisfies the requested range, provided the content hash matches. So the `ci` and `release` workflows also run `dotnet restore NetCid.sln --force-evaluate` and fail if any committed lock file differs from that fresh resolution.
 
 Locked mode is deliberately not set in `Directory.Packages.props`, so a plain local `dotnet restore` rewrites any lock file that has drifted. Commit those changes. To check your tree the way CI will, run `dotnet restore NetCid.sln --locked-mode`.
 
@@ -62,7 +64,7 @@ To bump a package version:
 3. Inspect the diff across all 10 `packages.lock.json` files (library + 2 test projects + 7 examples). Surprising transitive additions or version flips deserve scrutiny.
 4. Commit `Directory.Packages.props` and all changed lock files together.
 
-If CI fails with `NU1004`, the lock files drifted from the props file — re-run `--force-evaluate` and commit the result.
+If CI fails with `NU1004`, or the "Verify lock files match a fresh resolution" step fails, the lock files drifted. Re-run `--force-evaluate` and commit the result.
 
 ### Dependabot
 
