@@ -210,11 +210,13 @@ public static class JcsCanonicalizer
         {
             ValidateNode(node, 0);
         }
-        catch (InvalidOperationException ex)
+        catch (InvalidOperationException ex) when (ex is not ObjectDisposedException)
         {
             // A parsed JsonNode holding an element-backed unpaired surrogate makes the value/key
             // accessors in the walk throw InvalidOperationException ("incomplete UTF-16"); convert
-            // it to the same JcsFormatException the raw-string check produces.
+            // it to the same JcsFormatException the raw-string check produces. ObjectDisposedException
+            // (a JsonValue wrapping an element of a JsonDocument the caller disposed) is a caller
+            // error and propagates as is, as on the JsonElement overload.
             throw new JcsFormatException(UnpairedSurrogateMessage, ex);
         }
 
@@ -236,11 +238,12 @@ public static class JcsCanonicalizer
 
             document = JsonDocument.Parse(staging.WrittenMemory, DocumentOptions);
         }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        catch (Exception ex) when (ex is JsonException or (InvalidOperationException and not ObjectDisposedException))
         {
             // JsonException: a JsonValue wrapping a CLR object that cannot be written (e.g. an
             // object cycle or a depth limit in its own metadata), or written JSON nested past the
-            // depth limit (the re-parse rejects it). InvalidOperationException: writing reached
+            // depth limit (the re-parse rejects it). InvalidOperationException (other than
+            // ObjectDisposedException, which propagates as a caller error): writing reached
             // WriterOptions.MaxDepth, or a parsed object that ValidateNode had to skip (see
             // ValidateNode) holds an unpaired surrogate. A parsed object whose dictionary could
             // not be built writes its original element, and JsonDocument.Parse keeps duplicate
@@ -448,22 +451,31 @@ public static class JcsCanonicalizer
 
     private static void WriteObject(JsonElement obj, IBufferWriter<byte> writer, int depth)
     {
-        // Decode each member name once, then sort. RFC 8785 §3.2.3: object member names are sorted
-        // by UTF-16 code unit order, which is exactly what string.CompareOrdinal compares.
-        var members = new List<KeyValuePair<string, JsonElement>>();
-        foreach (var property in obj.EnumerateObject())
+        // Decode each member name once into an exactly sized array (GetPropertyCount is O(1) and
+        // counts duplicate names), then sort. RFC 8785 §3.2.3: object member names are sorted by
+        // UTF-16 code unit order, which is exactly what string.CompareOrdinal compares.
+        var memberCount = obj.GetPropertyCount();
+        if (memberCount == 0)
         {
-            members.Add(new(ReadName(property), property.Value));
+            WriteRaw(writer, "{}"u8);
+            return;
         }
 
-        members.Sort(static (a, b) => string.CompareOrdinal(a.Key, b.Key));
+        var members = new KeyValuePair<string, JsonElement>[memberCount];
+        var index = 0;
+        foreach (var property in obj.EnumerateObject())
+        {
+            members[index++] = new(ReadName(property), property.Value);
+        }
+
+        Array.Sort(members, static (a, b) => string.CompareOrdinal(a.Key, b.Key));
 
         // RFC 8785 builds on I-JSON (RFC 7493 §2.3), which forbids duplicate member names.
         // JsonDocument.Parse preserves duplicates, so reject them rather than emit both: two
         // members with the same name are non-canonical and let different parsers disagree on the
         // authoritative value — a signature-confusion vector. After the ordinal sort above, any
         // duplicate names are adjacent, so a single linear scan finds them.
-        for (var i = 1; i < members.Count; i++)
+        for (var i = 1; i < members.Length; i++)
         {
             if (string.Equals(members[i].Key, members[i - 1].Key, StringComparison.Ordinal))
             {
@@ -474,7 +486,7 @@ public static class JcsCanonicalizer
 
         WriteByte(writer, (byte)'{');
 
-        for (var i = 0; i < members.Count; i++)
+        for (var i = 0; i < members.Length; i++)
         {
             if (i > 0)
             {

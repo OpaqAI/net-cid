@@ -1020,6 +1020,47 @@ public sealed class JcsCanonicalizerTests
 
         Assert.Throws<ObjectDisposedException>(() => JcsCanonicalizer.Canonicalize(element));
     }
+
+    [Fact]
+    public void Object_Members_Are_Collected_Into_An_Exactly_Sized_Array()
+    {
+        // WriteObject decodes member names into an array sized by GetPropertyCount, so 10,000
+        // single-member objects cost ~1.06 MB per call. A growing List<KeyValuePair<...>> cost
+        // ~2.10 MB (24-byte entries, capacity 4), and 1.6.0's List<JsonProperty> ~1.78 MB.
+        using var document = JsonDocument.Parse("[" + string.Join(",", Enumerable.Repeat("{\"k\":1}", 10_000)) + "]");
+        var root = document.RootElement;
+
+        for (var i = 0; i < 3; i++)
+        {
+            JcsCanonicalizer.Canonicalize(root);
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 10; i++)
+        {
+            JcsCanonicalizer.Canonicalize(root);
+        }
+
+        var perCall = (GC.GetAllocatedBytesForCurrentThread() - before) / 10;
+        Assert.True(perCall < 1_400_000, $"Allocated {perCall:N0} bytes per call.");
+    }
+
+    [Fact]
+    public void JsonNode_Wrapping_Element_Of_Disposed_Document_Throws_ObjectDisposedException()
+    {
+        // Same caller error as on the JsonElement overload: the node path must not report it as
+        // invalid content (it used to claim an unpaired surrogate).
+        foreach (var json in new[] { "\"x\"", "1", "true" })
+        {
+            var document = JsonDocument.Parse(json);
+            JsonNode root = JsonValue.Create(document.RootElement)!;
+            JsonNode nested = new JsonObject { ["v"] = JsonValue.Create(document.RootElement) };
+            document.Dispose();
+
+            Assert.Throws<ObjectDisposedException>(() => JcsCanonicalizer.Canonicalize(root));
+            Assert.Throws<ObjectDisposedException>(() => JcsCanonicalizer.Canonicalize(nested));
+        }
+    }
 }
 
 internal sealed record JcsTestPayload(string FirstName, double Amount);
