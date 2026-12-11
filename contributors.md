@@ -48,7 +48,9 @@ dotnet run --project examples/block-interface/BlockInterfaceExample.csproj -c Re
 
 All package versions live in `Directory.Packages.props` (NuGet Central Package Management). Do not add `Version="..."` back onto `<PackageReference>` entries — that's an error under CPM.
 
-`RestoreLockedMode=true` is enabled globally, so a plain `dotnet restore` will FAIL with `NU1004` if any `Directory.Packages.props` version no longer matches the resolved entries in `packages.lock.json`. This is intentional: it forces lock-file regeneration to be an explicit, reviewable step.
+Every workflow restores with `dotnet restore NetCid.sln --locked-mode`. CI therefore fails with `NU1004` if any `Directory.Packages.props` version no longer matches the resolved entries in the committed `packages.lock.json` files.
+
+Locked mode is deliberately not set in `Directory.Packages.props`, so a plain local `dotnet restore` rewrites any lock file that has drifted. Commit those changes. To check your tree the way CI will, run `dotnet restore NetCid.sln --locked-mode`.
 
 To bump a package version:
 
@@ -64,11 +66,13 @@ If CI fails with `NU1004`, the lock files drifted from the props file — re-run
 
 ### Dependabot
 
-`.github/dependabot.yml` is configured to open weekly PRs against the NuGet ecosystem (and GitHub Actions versions). Test-tooling bumps (`xunit*`, `Microsoft.NET.Test.Sdk`, `coverlet.*`) are grouped into a single PR. Dependabot regenerates the affected lock files automatically.
+`.github/dependabot.yml` is configured to open weekly PRs against the NuGet ecosystem (and GitHub Actions versions). Test-tooling bumps (`xunit*`, `Microsoft.NET.Test.Sdk`, `coverlet.*`) are grouped into a single PR. Dependabot regenerates the affected lock files and commits them in the same PR.
+
+Do not add `<RestoreLockedMode>true</RestoreLockedMode>` to `Directory.Packages.props` or any project file. Dependabot changes a version and then restores, and in locked mode that restore fails with `NU1004`. Dependabot then drops the update silently, and the run still reports success. From June to December 2026 no NuGet update PR was opened for this reason ([#24](https://github.com/OpaqAI/net-cid/issues/24)).
 
 ### Known review gap
 
-`actions/dependency-review-action@v4` does not parse `Directory.Packages.props` or `packages.lock.json` — its NuGet manifest list is limited to `.csproj`, `.nuspec`, and `packages.config`. Transitive dependency changes that surface only in `packages.lock.json` will land without dependency-review findings. Reviewers should diff lock files by eye on any version bump until GitHub's dependency graph adds CPM support.
+`actions/dependency-review-action` does not parse `Directory.Packages.props` or `packages.lock.json` — its NuGet manifest list is limited to `.csproj`, `.nuspec`, and `packages.config`. Transitive dependency changes that surface only in `packages.lock.json` will land without dependency-review findings. Reviewers should diff lock files by eye on any version bump until GitHub's dependency graph adds CPM support.
 
 ## Engineering Standards
 

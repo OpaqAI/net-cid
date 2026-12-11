@@ -2,7 +2,9 @@
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
-    <RestoreLockedMode>true</RestoreLockedMode>
+    <!-- Do not set RestoreLockedMode here. Every workflow restores in locked mode on the command
+         line instead. Setting it in this file makes Dependabot's restore fail (NU1004) after it
+         bumps a version, so it silently drops every NuGet update (#24). See contributors.md. -->
   </PropertyGroup>
   <ItemGroup>
     <PackageVersion Include="SimpleBase" Version="5.6.0" />
