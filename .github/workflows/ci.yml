@@ -66,3 +66,23 @@ jobs:
         with:
           name: nupkg
           path: artifacts/*
+
+  aot-smoke:
+    # Proves NetCid works in native AOT apps (#65): the publish fails on any trim/AOT
+    # warning (IL2xxx/IL3xxx) in NetCid, and the published binary checks known-answer
+    # canonical bytes with reflection-based System.Text.Json disabled.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Publish (native AOT)
+        run: dotnet publish NetCid.AotSmokeTest/NetCid.AotSmokeTest.csproj -c Release -o aot-smoke --tl:off
+
+      - name: Run
+        run: ./aot-smoke/NetCid.AotSmokeTest

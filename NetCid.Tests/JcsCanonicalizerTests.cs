@@ -3,6 +3,8 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 
 namespace NetCid.Tests;
 
@@ -305,13 +307,24 @@ public sealed class JcsCanonicalizerTests
         Assert.Equal(first, second);
     }
 
-    [Fact]
-    public void JsonElement_Overload_Matches_JsonNode_Overload()
+    // The JsonNode overloads write the node to JSON and re-parse it before walking the element
+    // (#65), so for any parsed document the two overload families must agree byte-for-byte.
+    [Theory]
+    [InlineData("{\"b\":2,\"a\":{\"y\":2,\"x\":1}}")]
+    // RFC 8785 §3.2.2 sample.
+    [InlineData("{\"numbers\":[333333333.33333329,1E30,4.50,2e-3,0.000000000000000000000000001],\"string\":\"\\u20ac$\\u000F\\u000aA'\\u0042\\u0022\\u005c\\\\\\\"\\/\",\"literals\":[null,true,false]}")]
+    // Short escapes, control characters, solidus, and U+2028/U+2029 (not escaped by JCS).
+    [InlineData("[\"\\u0000\\u001f\\\"\\\\/\\b\\f\\n\\r\\t\",\"\\u2028\\u2029\"]")]
+    // Member names sort by UTF-16 code unit: U+1F600 (D83D DE00) sorts before U+FB33.
+    [InlineData("{\"\\ufb33\":1,\"😀\":\"\\ud83d\\ude00\",\"é\":\"€\",\"\":0}")]
+    // Integer fast path, the ±2^53 boundary, and the IEEE-754 path.
+    [InlineData("[0,-0,1e21,1e-7,5e-324,1.7976931348623157e308,9007199254740992,9007199254740993,-9007199254740993,18446744073709551615,123456789012345678901234567890]")]
+    [InlineData("{\"a\":[],\"b\":{},\"c\":[null,true,false],\"d\":\"\"}")]
+    public void JsonElement_Overload_Matches_JsonNode_Overload(string raw)
     {
-        const string raw = "{\"b\":2,\"a\":{\"y\":2,\"x\":1}}";
         var fromNode = JcsCanonicalizer.Canonicalize(JsonNode.Parse(raw));
         var fromElement = Encoding.UTF8.GetBytes(CanonElement(raw));
-        Assert.Equal(fromNode, fromElement);
+        Assert.Equal(fromElement, fromNode);
     }
 
     [Fact]
@@ -369,7 +382,7 @@ public sealed class JcsCanonicalizerTests
     public void WrappedClrObject_NaN_Infinity_Throws_JcsFormatException(double value)
     {
         // ValidateNode cannot see inside a JsonValue wrapping a raw CLR object, so the NaN/∞
-        // surfaces from JsonSerializer.SerializeToDocument as an ArgumentException; it must be
+        // surfaces from System.Text.Json's writer as an ArgumentException; it must be
         // translated to JcsFormatException like every other unrepresentable-number path —
         // the XML docs promise JcsFormatException unconditionally. Fails closed either way;
         // only the exception type was wrong. See issue #47.
@@ -401,7 +414,7 @@ public sealed class JcsCanonicalizerTests
     [Fact]
     public void WrappedClrObject_NestedNaN_Throws_JcsFormatException()
     {
-        // The NaN can hide arbitrarily deep in the wrapped object graph; SerializeToDocument
+        // The NaN can hide arbitrarily deep in the wrapped object graph; writing the node
         // still trips on it, and the translation must hold. See issue #47.
         JsonNode node = JsonValue.Create(new Dictionary<string, object?>
         {
@@ -420,6 +433,58 @@ public sealed class JcsCanonicalizerTests
         var bytes = JcsCanonicalizer.Canonicalize(node);
 
         Assert.Equal("{\"amount\":1.5}", Encoding.UTF8.GetString(bytes));
+    }
+
+    [Fact]
+    public void WrappedClrObject_IsWrittenWithItsOwnJsonTypeInfo()
+    {
+        // A JsonValue wrapping a CLR object is canonicalized as node.ToJsonString() writes it:
+        // with the metadata it was created with, here a camelCase source-generated context.
+        // 1.6.0 re-resolved the type through default reflection metadata and produced
+        // {"Amount":2.5,"FirstName":"Ada"}, ignoring the caller's contract and failing under
+        // native AOT. See issue #65.
+        JsonNode node = JsonValue.Create(new JcsTestPayload("Ada", 2.5), CamelCaseJcsTestContext.Default.JcsTestPayload)!;
+
+        Assert.Equal("{\"amount\":2.5,\"firstName\":\"Ada\"}", Canon(node));
+        Assert.Equal(Canon(node.ToJsonString()), Canon(node));
+    }
+
+    [Fact]
+    public void WrappedClrObject_NestedPastDepthLimit_Throws_JcsFormatException()
+    {
+        // 60 levels of JsonArray around a CLR value that adds 10 more: the written JSON exceeds
+        // the depth limit, which ValidateNode cannot see from outside the CLR object.
+        object value = 1;
+        for (var i = 0; i < 10; i++)
+        {
+            value = new List<object> { value };
+        }
+
+        JsonNode node = JsonValue.Create(value)!;
+        for (var i = 0; i < 60; i++)
+        {
+            node = new JsonArray(node);
+        }
+
+        Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(node));
+    }
+
+    [Fact]
+    public void WrappedClrObject_WithRaisedMaxDepth_FarPastLimit_Throws_JcsFormatException()
+    {
+        // The CLR value is written with its own metadata (#65), so a caller-raised MaxDepth lets
+        // it nest far past our limit — and past Utf8JsonWriter's default of 1000. The result must
+        // still be the documented JcsFormatException, not a writer exception or a crash.
+        var options = new JsonSerializerOptions { MaxDepth = 5000, TypeInfoResolver = new DefaultJsonTypeInfoResolver() };
+        object value = 1;
+        for (var i = 0; i < 1200; i++)
+        {
+            value = new List<object> { value };
+        }
+
+        JsonNode node = JsonValue.Create(value, (JsonTypeInfo<object>)options.GetTypeInfo(typeof(object)))!;
+
+        Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(node));
     }
 
     // RFC 8785 §3.2.2.3 vector table — every row in issue #13's vector table must round-trip.
@@ -777,4 +842,366 @@ public sealed class JcsCanonicalizerTests
         Assert.Throws<JcsFormatException>(
             () => JcsCanonicalizer.Canonicalize(JsonNode.Parse("{\"a\":1,\"a\":2}"), sink));
     }
+
+    // --- An object that cannot be enumerated must not end validation of the rest of the tree
+    // (PR #69 review). Enumerating a parsed JsonObject throws ArgumentException when its member
+    // names collide: exact duplicates, or names equal under PropertyNameCaseInsensitive. Only that
+    // object may be skipped (later stages check it from its parsed form); its siblings still need
+    // the surrogate and depth checks, or a lone surrogate leaks as InvalidOperationException or,
+    // worse, is silently written as U+FFFD.
+
+    public static TheoryData<string> SurrogateBesideDuplicateKeyObject => new()
+    {
+        "{\"b\":{\"a\":1,\"a\":2},\"a\":\"\\ud800\"}",
+        "{\"b\":{\"a\":1,\"a\":2},\"a\":{\"\\udc00\":1}}",
+        "[{\"a\":1,\"a\":2},\"\\ud800\"]",
+    };
+
+    [Theory]
+    [MemberData(nameof(SurrogateBesideDuplicateKeyObject))]
+    public void Surrogate_Beside_Duplicate_Key_Object_Throws_JcsFormatException(string json)
+    {
+        Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(JsonNode.Parse(json)));
+        Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(JsonNode.Parse(json), new ArrayBufferWriter<byte>()));
+        Assert.Throws<JcsFormatException>(() => Cid.FromCanonicalJson(JsonNode.Parse(json)));
+    }
+
+    [Fact]
+    public void Raw_Surrogate_Beside_Case_Insensitive_Colliding_Object_Throws_JcsFormatException()
+    {
+        // Fail-open in 1.6.0: {"x","X"} collide only under the case-insensitive comparer, so
+        // nothing later rejects that object, and the sibling's lone surrogate was written as
+        // U+FFFD — the same bytes (and CID) as a legitimate "\uFFFD".
+        var caseInsensitive = new JsonNodeOptions { PropertyNameCaseInsensitive = true };
+
+        var value = new JsonObject
+        {
+            ["b"] = JsonNode.Parse("{\"x\":1,\"X\":2}", caseInsensitive),
+            ["a"] = JsonValue.Create("\uD800"),
+        };
+        var memberName = new JsonObject
+        {
+            ["b"] = JsonNode.Parse("{\"x\":1,\"X\":2}", caseInsensitive),
+            ["\uD800"] = 1,
+        };
+
+        Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(value));
+        Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(memberName));
+    }
+
+    [Theory]
+    [InlineData("{\"x\":\"\\ud800\",\"X\":2}")]
+    [InlineData("{\"x\":1,\"X\":2,\"\\udc00\":3}")]
+    public void Surrogate_Inside_Case_Insensitive_Colliding_Object_Throws_JcsFormatException(string json)
+    {
+        var node = JsonNode.Parse(json, new JsonNodeOptions { PropertyNameCaseInsensitive = true });
+
+        Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(node));
+    }
+
+    [Fact]
+    public void Case_Insensitive_Colliding_Object_Canonicalizes_Like_JsonElement()
+    {
+        // "x" and "X" are distinct member names to JCS (RFC 8785 compares UTF-16 code units),
+        // so the object canonicalizes normally, exactly as the JsonElement overload does.
+        const string json = "{\"x\":1,\"X\":2}";
+        var node = JsonNode.Parse(json, new JsonNodeOptions { PropertyNameCaseInsensitive = true });
+
+        Assert.Equal("{\"X\":2,\"x\":1}", Canon(node));
+        Assert.Equal(CanonElement(json), Canon(node));
+    }
+
+    [Theory]
+    [InlineData(1000)]
+    [InlineData(5000)]
+    public void Deep_Nesting_Beside_Or_Inside_Duplicate_Key_Object_Throws_JcsFormatException(int depth)
+    {
+        // Utf8JsonWriter's default MaxDepth is 1000; reaching it throws InvalidOperationException.
+        var deep = new string('[', depth) + new string(']', depth);
+        var parse = new JsonDocumentOptions { MaxDepth = depth + 10 };
+
+        var beside = JsonNode.Parse("{\"b\":{\"a\":1,\"a\":2},\"a\":" + deep + "}", documentOptions: parse);
+        var inside = JsonNode.Parse("{\"a\":1,\"a\":2,\"c\":" + deep + "}", documentOptions: parse);
+
+        Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(beside));
+        Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(inside));
+    }
+
+    // --- PR #69 review: the node overloads write the node into a staging buffer before parsing it.
+
+    [Fact]
+    public void WrappedClrObject_WritingStopsAtTheDepthLimit()
+    {
+        // A caller-raised MaxDepth must not let the write run past our limit: the writer stops at
+        // depth 65 (the re-parse's MaxDepth), as 1.6.0's serializer did, instead of serializing —
+        // and running property getters for — the whole graph before the re-parse rejects it.
+        var options = new JsonSerializerOptions { MaxDepth = 256, TypeInfoResolver = new DefaultJsonTypeInfoResolver() };
+        var counter = new int[1];
+        JcsCountingLink? chain = null;
+        for (var i = 0; i < 90; i++)
+        {
+            chain = new JcsCountingLink(counter, chain);
+        }
+
+        JsonNode node = JsonValue.Create(chain!, (JsonTypeInfo<JcsCountingLink>)options.GetTypeInfo(typeof(JcsCountingLink)))!;
+
+        Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(node));
+        Assert.InRange(counter[0], 1, 65);
+    }
+
+    [Fact]
+    public void JsonNode_Overload_Stages_Through_Pooled_Memory()
+    {
+        // The staging buffer is rented from ArrayPool, so after warm-up a call allocates about what
+        // the JsonElement walk itself needs: here the decoded 200,000-char string (~400 KB). An
+        // unpooled, growing staging buffer added ~600 KB per call (1,000,328 vs 400,184 bytes).
+        JsonNode node = JsonValue.Create(new string('a', 200_000));
+        var output = new ArrayBufferWriter<byte>(200_016);
+
+        for (var i = 0; i < 5; i++)
+        {
+            output.ResetWrittenCount();
+            JcsCanonicalizer.Canonicalize(node, output);
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 20; i++)
+        {
+            output.ResetWrittenCount();
+            JcsCanonicalizer.Canonicalize(node, output);
+        }
+
+        var perCall = (GC.GetAllocatedBytesForCurrentThread() - before) / 20;
+        Assert.Equal(200_002, output.WrittenCount);
+        Assert.True(perCall < 600_000, $"Allocated {perCall:N0} bytes per call.");
+    }
+
+    public static TheoryData<string> RawJsonWithUnpairedSurrogate => new()
+    {
+        "\"\\ud800\"",
+        "{\"\\udc00\":1}",
+        "{\"a\":\"\\ud800\",\"b\":1}",
+        "[\"ok\",\"\\udfff\"]",
+    };
+
+    [Theory]
+    [MemberData(nameof(RawJsonWithUnpairedSurrogate))]
+    public void WrappedClrObject_RawConverter_Unpaired_Surrogate_Throws_JcsFormatException(string rawJson)
+    {
+        // A caller's converter may forward raw JSON. An escaped unpaired surrogate is structurally
+        // valid JSON, so it survives the write and the re-parse and only fails when decoded in the
+        // element walk; that read must surface as JcsFormatException.
+        var options = new JsonSerializerOptions { Converters = { new JcsRawJsonConverter() }, TypeInfoResolver = new DefaultJsonTypeInfoResolver() };
+        var info = (JsonTypeInfo<JcsRawJson>)options.GetTypeInfo(typeof(JcsRawJson));
+        JsonNode Node() => JsonValue.Create(new JcsRawJson(rawJson), info)!;
+
+        Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(Node()));
+        Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(Node(), new ArrayBufferWriter<byte>()));
+        Assert.Throws<JcsFormatException>(() => Cid.FromCanonicalJson(Node()));
+    }
+
+    [Fact]
+    public void IBufferWriter_Overload_Propagates_Destination_InvalidOperationException()
+    {
+        // Decoding failures are translated where the string is read, not around the whole walk,
+        // so an exception thrown by the caller's own destination reaches the caller unchanged.
+        var ex = Assert.Throws<InvalidOperationException>(
+            () => JcsCanonicalizer.Canonicalize(JsonNode.Parse("{\"a\":\"x\"}"), new JcsThrowingBufferWriter()));
+        Assert.Equal(JcsThrowingBufferWriter.Message, ex.Message);
+    }
+
+    [Fact]
+    public void JsonElement_From_Disposed_Document_Throws_ObjectDisposedException()
+    {
+        // A disposed JsonDocument is a caller error, not invalid JSON content.
+        var document = JsonDocument.Parse("{\"a\":\"x\"}");
+        var element = document.RootElement;
+        document.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => JcsCanonicalizer.Canonicalize(element));
+    }
+
+    [Fact]
+    public void Object_Members_Are_Collected_Into_An_Exactly_Sized_Array()
+    {
+        // WriteObject decodes member names into an array sized by GetPropertyCount, so 10,000
+        // single-member objects cost ~1.06 MB per call. A growing List<KeyValuePair<...>> cost
+        // ~2.10 MB (24-byte entries, capacity 4), and 1.6.0's List<JsonProperty> ~1.78 MB.
+        using var document = JsonDocument.Parse("[" + string.Join(",", Enumerable.Repeat("{\"k\":1}", 10_000)) + "]");
+        var root = document.RootElement;
+
+        for (var i = 0; i < 3; i++)
+        {
+            JcsCanonicalizer.Canonicalize(root);
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 10; i++)
+        {
+            JcsCanonicalizer.Canonicalize(root);
+        }
+
+        var perCall = (GC.GetAllocatedBytesForCurrentThread() - before) / 10;
+        Assert.True(perCall < 1_400_000, $"Allocated {perCall:N0} bytes per call.");
+    }
+
+    [Fact]
+    public void JsonNode_Wrapping_Element_Of_Disposed_Document_Throws_ObjectDisposedException()
+    {
+        // Same caller error as on the JsonElement overload: the node path must not report it as
+        // invalid content (it used to claim an unpaired surrogate).
+        foreach (var json in new[] { "\"x\"", "1", "true" })
+        {
+            var document = JsonDocument.Parse(json);
+            JsonNode root = JsonValue.Create(document.RootElement)!;
+            JsonNode nested = new JsonObject { ["v"] = JsonValue.Create(document.RootElement) };
+            document.Dispose();
+
+            Assert.Throws<ObjectDisposedException>(() => JcsCanonicalizer.Canonicalize(root));
+            Assert.Throws<ObjectDisposedException>(() => JcsCanonicalizer.Canonicalize(nested));
+        }
+    }
+
+    // --- Exceptions raised while a JsonNode is written. System.Text.Json reports a value it cannot
+    // write with JsonException, NotSupportedException, ArgumentException, FormatException or
+    // InvalidOperationException; all of them surface as JcsFormatException, also when a wrapped
+    // CLR object's getter or custom converter throws them. Any other exception from caller code
+    // propagates unchanged.
+
+    public static TheoryData<string, object?> UnsupportedClrMembers => new()
+    {
+        { "System.Type", typeof(int) },
+        { "IntPtr", (nint)1 },
+    };
+
+    [Theory]
+    [MemberData(nameof(UnsupportedClrMembers))]
+    public void WrappedClrObject_Unsupported_Member_Type_Throws_JcsFormatException(string label, object? value)
+    {
+        // 1.6.0 let System.Text.Json's NotSupportedException escape.
+        JsonNode node = JsonValue.Create(new Dictionary<string, object?> { ["m"] = value })!;
+
+        var ex = Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(node));
+        Assert.IsType<NotSupportedException>(ex.InnerException);
+        Assert.Throws<JcsFormatException>(() => Cid.FromCanonicalJson(node));
+        Assert.NotNull(label);
+    }
+
+    public static TheoryData<string, Exception> ConverterSerializationFailures => new()
+    {
+        { "NotSupportedException", new NotSupportedException("converter") },
+        { "FormatException", new FormatException("converter") },
+        { "ArgumentException", new ArgumentException("converter", "value") },
+        { "ArgumentOutOfRangeException", new ArgumentOutOfRangeException("value", "converter") },
+        { "InvalidOperationException", new InvalidOperationException("converter") },
+        { "JsonException", new JsonException("converter") },
+    };
+
+    [Theory]
+    [MemberData(nameof(ConverterSerializationFailures))]
+    public void WrappedClrObject_Converter_Serialization_Failure_Throws_JcsFormatException(string label, Exception thrown)
+    {
+        JsonNode node = JcsDelegateConverter.CreateValue(_ => throw thrown);
+
+        var ex = Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(node));
+        Assert.StartsWith("JSON value cannot be serialized for canonicalization", ex.Message);
+        Assert.IsType(thrown.GetType(), ex.InnerException);
+        Assert.Equal("converter", ex.InnerException!.Message.Split(' ')[0].TrimEnd('.'));
+        Assert.NotNull(label);
+    }
+
+    [Fact]
+    public void WrappedClrObject_Converter_ArgumentException_Is_Not_Reported_As_NaN()
+    {
+        // System.Text.Json reports NaN/±infinity with a plain ArgumentException, indistinguishable
+        // from any other ArgumentException raised while writing (here, an empty raw value). The
+        // message must not claim the value is NaN; it names NaN/infinity only as an example.
+        JsonNode node = JcsDelegateConverter.CreateValue(writer => writer.WriteRawValue(""));
+
+        var ex = Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(node));
+        Assert.DoesNotContain("contains NaN", ex.Message);
+        Assert.IsType<ArgumentException>(ex.InnerException);
+    }
+
+    public static TheoryData<string, Exception> ConverterExceptionsThatPropagate => new()
+    {
+        // Not a serialization signal: a bug in caller code reaches the caller as is.
+        { "caller bug", new JcsCallerBugException("converter bug") },
+        // Already the documented type (e.g. a nested canonicalization); not wrapped again,
+        // although JcsFormatException is a FormatException.
+        { "JcsFormatException", new JcsFormatException("nested") },
+        // A caller error, although ObjectDisposedException is an InvalidOperationException.
+        { "ObjectDisposedException", new ObjectDisposedException("resource") },
+    };
+
+    [Theory]
+    [MemberData(nameof(ConverterExceptionsThatPropagate))]
+    public void WrappedClrObject_Converter_Other_Exception_Propagates_Unchanged(string label, Exception thrown)
+    {
+        JsonNode node = JcsDelegateConverter.CreateValue(_ => throw thrown);
+
+        var ex = Assert.ThrowsAny<Exception>(() => JcsCanonicalizer.Canonicalize(node));
+        Assert.Same(thrown, ex);
+        Assert.NotNull(label);
+    }
 }
+
+internal sealed record JcsTestPayload(string FirstName, double Amount);
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(JcsTestPayload))]
+internal sealed partial class CamelCaseJcsTestContext : JsonSerializerContext;
+
+
+internal sealed class JcsCountingLink(int[] counter, JcsCountingLink? next)
+{
+    public JcsCountingLink? Next
+    {
+        get
+        {
+            counter[0]++;
+            return next;
+        }
+    }
+}
+
+internal sealed record JcsRawJson(string Json);
+
+internal sealed class JcsRawJsonConverter : JsonConverter<JcsRawJson>
+{
+    public override JcsRawJson Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        => throw new NotSupportedException();
+
+    public override void Write(Utf8JsonWriter writer, JcsRawJson value, JsonSerializerOptions options)
+        => writer.WriteRawValue(value.Json);
+}
+
+internal sealed class JcsThrowingBufferWriter : IBufferWriter<byte>
+{
+    public const string Message = "destination failure";
+
+    public void Advance(int count) => throw new InvalidOperationException(Message);
+
+    public Memory<byte> GetMemory(int sizeHint = 0) => throw new InvalidOperationException(Message);
+
+    public Span<byte> GetSpan(int sizeHint = 0) => throw new InvalidOperationException(Message);
+}
+
+internal sealed class JcsDelegateBox;
+
+internal sealed class JcsDelegateConverter(Action<Utf8JsonWriter> write) : JsonConverter<JcsDelegateBox>
+{
+    public static JsonValue CreateValue(Action<Utf8JsonWriter> write)
+    {
+        var options = new JsonSerializerOptions { Converters = { new JcsDelegateConverter(write) }, TypeInfoResolver = new DefaultJsonTypeInfoResolver() };
+        return JsonValue.Create(new JcsDelegateBox(), (JsonTypeInfo<JcsDelegateBox>)options.GetTypeInfo(typeof(JcsDelegateBox)))!;
+    }
+
+    public override JcsDelegateBox Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        => throw new NotSupportedException();
+
+    public override void Write(Utf8JsonWriter writer, JcsDelegateBox value, JsonSerializerOptions options)
+        => write(writer);
+}
+
+internal sealed class JcsCallerBugException(string message) : Exception(message);

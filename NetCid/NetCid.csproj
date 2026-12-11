@@ -38,6 +38,17 @@
     <InternalsVisibleTo Include="NetCid.Tests" />
   </ItemGroup>
 
+  <!-- Trim/AOT compatibility (#65): ship the same assembly metadata that <IsAotCompatible> would.
+       <IsAotCompatible> (like <IsTrimmable> or the trim/AOT analyzer switches) is deliberately NOT set:
+       it adds an implicit Microsoft.NET.ILLink.Tasks package whose version follows the SDK patch,
+       which breaks the locked-mode restore (packages.lock.json) whenever the local and CI SDKs differ
+       and again on every SDK patch. Instead, CI's aot-smoke job publishes NetCid.AotSmokeTest with
+       native AOT, fails on any trim/AOT warning in NetCid, and runs the result. -->
+  <ItemGroup>
+    <AssemblyMetadata Include="IsTrimmable" Value="True" />
+    <AssemblyMetadata Include="IsAotCompatible" Value="True" />
+  </ItemGroup>
+
   <ItemGroup>
     <None Include="..\README.md" Pack="true" PackagePath="\" />
   </ItemGroup>

@@ -63,7 +63,7 @@ The library also serves as a shared foundation for higher-level protocols that d
 | `CidVersion` | `NetCid/CidVersion.cs` | Enum: `V0`, `V1`. |
 | `Cid` | `NetCid/Cid.cs` | Top-level CID model composing version + codec + multihash. Provides `Parse()` / `TryParse()` (from strings), `Decode()` / `TryDecode()` (from bytes), `CreateV0()` / `CreateV1()` / `FromContent()` (construction), `ToString()` / `ToByteArray()` (serialization), and `ToV0()` / `ToV1()` (version conversion). |
 | `CidFormatException` | `NetCid/CidFormatException.cs` | Domain-specific `FormatException` subclass for all parse/decode failures. |
-| `JcsCanonicalizer` | `NetCid/JcsCanonicalizer.cs` | RFC 8785 JSON canonicalization → stable UTF-8 bytes for hashing/signing. `Canonicalize()` over `string` / `JsonElement` / `JsonNode`; sorts member names, normalizes numbers, rejects duplicate keys, unpaired surrogates, and over-deep nesting. |
+| `JcsCanonicalizer` | `NetCid/JcsCanonicalizer.cs` | RFC 8785 JSON canonicalization → stable UTF-8 bytes for hashing/signing. `Canonicalize()` over `string` / `JsonElement` / `JsonNode`; sorts member names, normalizes numbers, rejects duplicate keys, unpaired surrogates, and over-deep nesting. Reflection-free: a `JsonNode` is written with `JsonNode.WriteTo` and re-parsed, so it is safe under trimming and native AOT. |
 | `EcmaScriptNumber` | `NetCid/EcmaScriptNumber.cs` | Internal ECMA-262 §6.1.6.1.20 number-to-string helper used by JCS (RFC 8785 §3.2.2.3) to render IEEE-754 doubles in the exact canonical textual form. |
 | `JcsFormatException` | `NetCid/JcsFormatException.cs` | `FormatException` subclass for values JCS cannot represent deterministically (NaN/±∞, unpaired surrogates, duplicate member names, over-deep or over-large input). |
 
