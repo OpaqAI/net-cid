@@ -266,6 +266,7 @@ The JCS canonicalizer surface had never been security-reviewed prior to this rou
 - Base58 and similar positional-base decoding are computationally heavier than fixed-radix encodings; this remains bounded by explicit input-size limits (`4096` chars by default).
 - The S3 `JsonValue`-wrapping-a-raw-CLR-object residual gap above is a documented usage constraint, not an open finding: canonicalize parsed JSON or primitive-built nodes when the UTF-16 is untrusted.
 - The project now relies on one third-party runtime dependency (`SimpleBase`). Existing CI dependency scanning and CodeQL coverage reduce supply-chain blind spots, but periodic version review remains advisable.
+- Assembly signing (decision recorded December 10, 2026, [#50](https://github.com/OpaqAI/net-cid/issues/50)): the `NetCid` assembly is deliberately not strong-named. It targets only `net10.0`, and on .NET 5 and later the runtime never validates strong-name signatures, so signing would add no integrity guarantee. Strong naming gives an assembly an identity; it is not a security control. The rationale and the conditions for revisiting it are in [ARCHITECTURE.md](ARCHITECTURE.md#assembly-signing-strong-naming).
 
 ## CI/Security Automation Status
 

@@ -155,3 +155,18 @@ Every throwing parse/decode method has a corresponding `TryParse` / `TryDecode` 
 ### Immutable Models
 
 `Cid` and `MultihashDigest` are immutable. Once constructed, their byte representations are fixed. This makes them safe to cache, share across threads, and use as dictionary keys.
+
+### Assembly Signing (Strong Naming)
+
+The `NetCid` assembly is deliberately not strong-named ([#50](https://github.com/OpaqAI/net-cid/issues/50)). Every release so far has shipped unsigned (`PublicKeyToken=null`), and it stays that way.
+
+- **Strong naming has no effect where NetCid runs.** NetCid targets only `net10.0`. On .NET 5 and later, the runtime never validates a strong-name signature and doesn't use the strong name to bind assemblies ([Strong-named assemblies](https://learn.microsoft.com/en-us/dotnet/standard/assembly/strong-named)). Microsoft's [library guidance](https://learn.microsoft.com/en-us/dotnet/standard/library-guidance/strong-naming) says a library that targets only modern .NET doesn't need it. Signing would therefore add no integrity or security guarantee.
+- **Consumers don't need it.** The rule that a strong-named assembly may reference only strong-named assemblies applies to .NET Framework, which can't reference a `net10.0` package. A strong-named .NET project that references NetCid may get compiler warning CS8002 ("Referenced assembly does not have a strong name"). SDK 10.0.100 reports it; SDK 10.0.404 suppresses it for .NET targets. Microsoft says the warning is fine to suppress in code that targets only .NET Core or .NET 5+: `<NoWarn>$(NoWarn);CS8002</NoWarn>`.
+- **Signing has a cost.** The project would have to create and keep a key pair. The `InternalsVisibleTo` entry for `NetCid.Tests` would also have to carry the full public key, so the test project would have to be signed too.
+
+Adding a key later changes the assembly's identity. Microsoft's guidance says not to add, remove or change a key, because the identity change breaks compiled code that uses the assembly. That holds on .NET Framework, which loads strong-named assemblies strictly. Adding a key later preserves ordinary assembly binding on .NET 10: an app compiled against an unsigned NetCid ran against a signed build, and the reverse, because the binder ignores the public key token. The identity itself still changes, and consumers can observe it: `typeof(Cid).AssemblyQualifiedName` and `Assembly.FullName` end in `PublicKeyToken=null` today and would end in the new key's token. Consumers that compare or persist exact assembly identities may need to migrate those values.
+
+Revisit the decision if:
+
+- NetCid adds a .NET Standard or .NET Framework target. Decide before that target first ships. If the answer is to sign, sign every target framework, as Microsoft's guidance says; adding a key after such a target has shipped would break its .NET Framework consumers.
+- A consumer has a concrete need for a strong-named NetCid.
