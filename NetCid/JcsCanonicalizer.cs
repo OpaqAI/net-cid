@@ -81,6 +81,17 @@ public static class JcsCanonicalizer
     // parsed document — and thus the canonical bytes — is unaffected.
     private static readonly JsonDocumentOptions DocumentOptions = new() { MaxDepth = MaxDepth + 1 };
 
+    // The JsonNode overloads write the node into a staging buffer and re-parse it. Cap the writer
+    // at the re-parse's depth, as 1.6.0's JsonSerializer did. A JsonValue wrapping a CLR object is
+    // written with its own metadata, whose MaxDepth the caller may have raised; the writer must
+    // stop at our limit rather than serialize the rest of the graph (running its property getters)
+    // only for the re-parse to reject it.
+    private static readonly JsonWriterOptions WriterOptions = new() { MaxDepth = MaxDepth + 1 };
+
+    // Initial size of the pooled staging buffer: System.Text.Json's default buffer size (16 KiB),
+    // which 1.6.0's JsonSerializer.SerializeToDocument also started from.
+    private const int StagingBufferInitialSize = 16 * 1024;
+
     /// <summary>
     /// Canonicalize <paramref name="node"/> per RFC 8785. A <see langword="null"/>
     /// reference is treated as the JSON literal <c>null</c>.
@@ -140,22 +151,11 @@ public static class JcsCanonicalizer
     {
         ValidateOutputLimit(maxOutputBytes);
 
+        // A string or member name escaping an unpaired UTF-16 surrogate is rejected where it is read
+        // (ReadString/ReadName). On any failure the local buffer is discarded, so no partial — and
+        // no silently U+FFFD-substituted — output escapes.
         var writer = new ArrayBufferWriter<byte>();
-        try
-        {
-            WriteElement(element, new LimitedBufferWriter(writer, maxOutputBytes), 0);
-        }
-        catch (InvalidOperationException ex)
-        {
-            // A parsed string value or object member name holding an unpaired UTF-16 surrogate
-            // makes JsonElement.GetString()/JsonProperty.Name throw InvalidOperationException.
-            // Surface it as the uniform JcsFormatException; the local buffer is discarded, so no
-            // partial — and no silently U+FFFD-substituted — output escapes. (Duplicate-member and
-            // depth/output-limit errors throw JcsFormatException, not InvalidOperationException, so
-            // they propagate untouched.)
-            throw new JcsFormatException(UnpairedSurrogateMessage, ex);
-        }
-
+        WriteElement(element, new LimitedBufferWriter(writer, maxOutputBytes), 0);
         return writer.WrittenSpan.ToArray();
     }
 
@@ -222,28 +222,30 @@ public static class JcsCanonicalizer
         // JsonElement walker. JsonNode.WriteTo and JsonDocument.Parse are reflection-free, so this is
         // safe under trimming and native AOT (#65); JsonSerializer.SerializeToDocument was not. A
         // JsonValue wrapping a CLR object is written with the JsonTypeInfo it was created with,
-        // exactly as node.ToJsonString() writes it.
+        // exactly as node.ToJsonString() writes it. The staging memory is rented from ArrayPool:
+        // JsonDocument.Parse reads it in place without copying, so it stays rented until the end of
+        // this method, after the document has been disposed.
+        using var staging = new PooledBufferWriter(StagingBufferInitialSize);
         JsonDocument document;
         try
         {
-            var buffer = new ArrayBufferWriter<byte>();
-            using (var jsonWriter = new Utf8JsonWriter(buffer))
+            using (var jsonWriter = new Utf8JsonWriter(staging, WriterOptions))
             {
                 node.WriteTo(jsonWriter);
             }
 
-            document = JsonDocument.Parse(buffer.WrittenMemory, DocumentOptions);
+            document = JsonDocument.Parse(staging.WrittenMemory, DocumentOptions);
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
             // JsonException: a JsonValue wrapping a CLR object that cannot be written (e.g. an
-            // object cycle), or written JSON nested past the depth limit (the re-parse rejects it).
-            // InvalidOperationException: content of a parsed object that ValidateNode had to skip
-            // (see ValidateNode) holding an unpaired surrogate, or nested past Utf8JsonWriter's own
-            // depth limit. A parsed object whose dictionary could not be built writes its original
-            // element, and JsonDocument.Parse keeps duplicate names, so an exact duplicate still
-            // reaches WriteObject below and is reported with its key-naming message
-            // (RFC 8785 / RFC 7493).
+            // object cycle or a depth limit in its own metadata), or written JSON nested past the
+            // depth limit (the re-parse rejects it). InvalidOperationException: writing reached
+            // WriterOptions.MaxDepth, or a parsed object that ValidateNode had to skip (see
+            // ValidateNode) holds an unpaired surrogate. A parsed object whose dictionary could
+            // not be built writes its original element, and JsonDocument.Parse keeps duplicate
+            // names, so an exact duplicate still reaches WriteObject below and is reported with its
+            // key-naming message (RFC 8785 / RFC 7493).
             throw new JcsFormatException(
                 "JSON value cannot be serialized for canonicalization.", ex);
         }
@@ -252,12 +254,16 @@ public static class JcsCanonicalizer
             // System.Text.Json's signal for NaN/±infinity hidden inside a JsonValue wrapping a
             // raw CLR object (e.g. a Dictionary/POCO), which ValidateNode cannot see into; it
             // must surface as JcsFormatException like every other unrepresentable-number path
-            // (#47). Distinct from the duplicate-key ArgumentException around ValidateNode
-            // above, which intentionally falls through.
+            // (#47). Distinct from the colliding-member-name ArgumentException, which ValidateNode
+            // handles per object.
             throw new JcsFormatException(
                 "JSON value contains NaN or infinity, which cannot be canonicalized.", ex);
         }
 
+        // Not wrapped in a catch: decoding failures are translated where each string is read
+        // (ReadString/ReadName), so an exception thrown by the caller's destination propagates
+        // unchanged. That covers text the write step could not validate, e.g. a caller's converter
+        // forwarding raw JSON with an escaped unpaired surrogate.
         using (document)
         {
             WriteElement(document.RootElement, writer, 0);
@@ -419,7 +425,7 @@ public static class JcsCanonicalizer
                 WriteArray(element, writer, depth);
                 break;
             case JsonValueKind.String:
-                WriteString(element.GetString()!, writer);
+                WriteString(ReadString(element), writer);
                 break;
             case JsonValueKind.Number:
                 WriteNumber(element, writer);
@@ -442,45 +448,75 @@ public static class JcsCanonicalizer
 
     private static void WriteObject(JsonElement obj, IBufferWriter<byte> writer, int depth)
     {
-        WriteByte(writer, (byte)'{');
-
-        // RFC 8785 §3.2.3: object member names are sorted by UTF-16 code unit order,
-        // which is exactly what string.CompareOrdinal compares.
-        var properties = new List<JsonProperty>();
-        foreach (var prop in obj.EnumerateObject())
+        // Decode each member name once, then sort. RFC 8785 §3.2.3: object member names are sorted
+        // by UTF-16 code unit order, which is exactly what string.CompareOrdinal compares.
+        var members = new List<KeyValuePair<string, JsonElement>>();
+        foreach (var property in obj.EnumerateObject())
         {
-            properties.Add(prop);
+            members.Add(new(ReadName(property), property.Value));
         }
 
-        properties.Sort(static (a, b) => string.CompareOrdinal(a.Name, b.Name));
+        members.Sort(static (a, b) => string.CompareOrdinal(a.Key, b.Key));
 
         // RFC 8785 builds on I-JSON (RFC 7493 §2.3), which forbids duplicate member names.
         // JsonDocument.Parse preserves duplicates, so reject them rather than emit both: two
         // members with the same name are non-canonical and let different parsers disagree on the
         // authoritative value — a signature-confusion vector. After the ordinal sort above, any
         // duplicate names are adjacent, so a single linear scan finds them.
-        for (var i = 1; i < properties.Count; i++)
+        for (var i = 1; i < members.Count; i++)
         {
-            if (string.Equals(properties[i].Name, properties[i - 1].Name, StringComparison.Ordinal))
+            if (string.Equals(members[i].Key, members[i - 1].Key, StringComparison.Ordinal))
             {
                 throw new JcsFormatException(
-                    $"Duplicate object member name '{properties[i].Name}' is not allowed (RFC 8785 / RFC 7493).");
+                    $"Duplicate object member name '{members[i].Key}' is not allowed (RFC 8785 / RFC 7493).");
             }
         }
 
-        for (var i = 0; i < properties.Count; i++)
+        WriteByte(writer, (byte)'{');
+
+        for (var i = 0; i < members.Count; i++)
         {
             if (i > 0)
             {
                 WriteByte(writer, (byte)',');
             }
 
-            WriteString(properties[i].Name, writer);
+            WriteString(members[i].Key, writer);
             WriteByte(writer, (byte)':');
-            WriteElement(properties[i].Value, writer, depth + 1);
+            WriteElement(members[i].Value, writer, depth + 1);
         }
 
         WriteByte(writer, (byte)'}');
+    }
+
+    // JsonElement.GetString() and JsonProperty.Name decode the parsed JSON text and throw
+    // InvalidOperationException when it escapes an unpaired UTF-16 surrogate (e.g. "\ud800"),
+    // which has no UTF-8 representation. Translate that here, where the text is read, rather than
+    // around the whole walk, so an exception thrown by a caller-supplied destination propagates
+    // unchanged. ObjectDisposedException (also an InvalidOperationException) means the caller
+    // disposed the element's JsonDocument and propagates as is.
+    private static string ReadString(JsonElement element)
+    {
+        try
+        {
+            return element.GetString()!;
+        }
+        catch (InvalidOperationException ex) when (ex is not ObjectDisposedException)
+        {
+            throw new JcsFormatException(UnpairedSurrogateMessage, ex);
+        }
+    }
+
+    private static string ReadName(JsonProperty property)
+    {
+        try
+        {
+            return property.Name;
+        }
+        catch (InvalidOperationException ex) when (ex is not ObjectDisposedException)
+        {
+            throw new JcsFormatException(UnpairedSurrogateMessage, ex);
+        }
     }
 
     private static void WriteArray(JsonElement arr, IBufferWriter<byte> writer, int depth)
@@ -548,15 +584,18 @@ public static class JcsCanonicalizer
             ? stackalloc byte[StackBufferThreshold]
             : (rented = ArrayPool<byte>.Shared.Rent(maxBytes));
 
+        var written = 0;
         try
         {
-            var written = Encoding.UTF8.GetBytes(value, utf8);
+            written = Encoding.UTF8.GetBytes(value, utf8);
             WriteEscapedUtf8(writer, utf8[..written]);
         }
         finally
         {
             if (rented is not null)
             {
+                // Clear the encoded document text before the array goes back to the shared pool.
+                rented.AsSpan(0, written).Clear();
                 ArrayPool<byte>.Shared.Return(rented);
             }
         }
@@ -671,5 +710,86 @@ public static class JcsCanonicalizer
         public Memory<byte> GetMemory(int sizeHint = 0) => inner.GetMemory(sizeHint);
 
         public Span<byte> GetSpan(int sizeHint = 0) => inner.GetSpan(sizeHint);
+    }
+
+    /// <summary>
+    /// An <see cref="IBufferWriter{T}"/> over arrays rented from <see cref="ArrayPool{T}.Shared"/>,
+    /// used to stage a node's JSON for re-parsing without allocating a new, growing buffer on every
+    /// call. Disposing it returns the array; written bytes are cleared first, because they hold the
+    /// document's content.
+    /// </summary>
+    private sealed class PooledBufferWriter(int initialCapacity) : IBufferWriter<byte>, IDisposable
+    {
+        private byte[] _buffer = ArrayPool<byte>.Shared.Rent(initialCapacity);
+        private int _written;
+
+        public ReadOnlyMemory<byte> WrittenMemory => _buffer.AsMemory(0, _written);
+
+        public void Advance(int count)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(count);
+            if (count > _buffer.Length - _written)
+            {
+                throw new InvalidOperationException("Cannot advance past the end of the buffer.");
+            }
+
+            _written += count;
+        }
+
+        public Memory<byte> GetMemory(int sizeHint = 0)
+        {
+            EnsureCapacity(sizeHint);
+            return _buffer.AsMemory(_written);
+        }
+
+        public Span<byte> GetSpan(int sizeHint = 0)
+        {
+            EnsureCapacity(sizeHint);
+            return _buffer.AsSpan(_written);
+        }
+
+        public void Dispose()
+        {
+            var buffer = _buffer;
+            var written = _written;
+            _buffer = [];
+            _written = 0;
+            Return(buffer, written);
+        }
+
+        private void EnsureCapacity(int sizeHint)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(sizeHint);
+            var needed = Math.Max(sizeHint, 1);
+            if (needed <= _buffer.Length - _written)
+            {
+                return;
+            }
+
+            // Grow by doubling, but always to at least the requested size. No array can hold more
+            // than Array.MaxLength bytes, so a larger JSON value cannot be canonicalized.
+            var required = (long)_written + needed;
+            if (required > Array.MaxLength)
+            {
+                throw new JcsFormatException("JSON value is too large to canonicalize.");
+            }
+
+            var newSize = (int)Math.Min(Math.Max(required, (long)_buffer.Length * 2), Array.MaxLength);
+            var grown = ArrayPool<byte>.Shared.Rent(newSize);
+            _buffer.AsSpan(0, _written).CopyTo(grown);
+            Return(_buffer, _written);
+            _buffer = grown;
+        }
+
+        private static void Return(byte[] buffer, int written)
+        {
+            if (buffer.Length == 0)
+            {
+                return;
+            }
+
+            buffer.AsSpan(0, written).Clear();
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 }

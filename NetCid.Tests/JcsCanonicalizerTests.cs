@@ -926,6 +926,100 @@ public sealed class JcsCanonicalizerTests
         Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(beside));
         Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(inside));
     }
+
+    // --- PR #69 review: the node overloads write the node into a staging buffer before parsing it.
+
+    [Fact]
+    public void WrappedClrObject_WritingStopsAtTheDepthLimit()
+    {
+        // A caller-raised MaxDepth must not let the write run past our limit: the writer stops at
+        // depth 65 (the re-parse's MaxDepth), as 1.6.0's serializer did, instead of serializing —
+        // and running property getters for — the whole graph before the re-parse rejects it.
+        var options = new JsonSerializerOptions { MaxDepth = 256, TypeInfoResolver = new DefaultJsonTypeInfoResolver() };
+        var counter = new int[1];
+        JcsCountingLink? chain = null;
+        for (var i = 0; i < 90; i++)
+        {
+            chain = new JcsCountingLink(counter, chain);
+        }
+
+        JsonNode node = JsonValue.Create(chain!, (JsonTypeInfo<JcsCountingLink>)options.GetTypeInfo(typeof(JcsCountingLink)))!;
+
+        Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(node));
+        Assert.InRange(counter[0], 1, 65);
+    }
+
+    [Fact]
+    public void JsonNode_Overload_Stages_Through_Pooled_Memory()
+    {
+        // The staging buffer is rented from ArrayPool, so after warm-up a call allocates about what
+        // the JsonElement walk itself needs: here the decoded 200,000-char string (~400 KB). An
+        // unpooled, growing staging buffer added ~600 KB per call (1,000,328 vs 400,184 bytes).
+        JsonNode node = JsonValue.Create(new string('a', 200_000));
+        var output = new ArrayBufferWriter<byte>(200_016);
+
+        for (var i = 0; i < 5; i++)
+        {
+            output.ResetWrittenCount();
+            JcsCanonicalizer.Canonicalize(node, output);
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 20; i++)
+        {
+            output.ResetWrittenCount();
+            JcsCanonicalizer.Canonicalize(node, output);
+        }
+
+        var perCall = (GC.GetAllocatedBytesForCurrentThread() - before) / 20;
+        Assert.Equal(200_002, output.WrittenCount);
+        Assert.True(perCall < 600_000, $"Allocated {perCall:N0} bytes per call.");
+    }
+
+    public static TheoryData<string> RawJsonWithUnpairedSurrogate => new()
+    {
+        "\"\\ud800\"",
+        "{\"\\udc00\":1}",
+        "{\"a\":\"\\ud800\",\"b\":1}",
+        "[\"ok\",\"\\udfff\"]",
+    };
+
+    [Theory]
+    [MemberData(nameof(RawJsonWithUnpairedSurrogate))]
+    public void WrappedClrObject_RawConverter_Unpaired_Surrogate_Throws_JcsFormatException(string rawJson)
+    {
+        // A caller's converter may forward raw JSON. An escaped unpaired surrogate is structurally
+        // valid JSON, so it survives the write and the re-parse and only fails when decoded in the
+        // element walk; that read must surface as JcsFormatException.
+        var options = new JsonSerializerOptions { Converters = { new JcsRawJsonConverter() }, TypeInfoResolver = new DefaultJsonTypeInfoResolver() };
+        var info = (JsonTypeInfo<JcsRawJson>)options.GetTypeInfo(typeof(JcsRawJson));
+        JsonNode Node() => JsonValue.Create(new JcsRawJson(rawJson), info)!;
+
+        Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(Node()));
+        Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(Node(), new ArrayBufferWriter<byte>()));
+        Assert.Throws<JcsFormatException>(() => Cid.FromCanonicalJson(Node()));
+    }
+
+    [Fact]
+    public void IBufferWriter_Overload_Propagates_Destination_InvalidOperationException()
+    {
+        // Decoding failures are translated where the string is read, not around the whole walk,
+        // so an exception thrown by the caller's own destination reaches the caller unchanged.
+        var ex = Assert.Throws<InvalidOperationException>(
+            () => JcsCanonicalizer.Canonicalize(JsonNode.Parse("{\"a\":\"x\"}"), new JcsThrowingBufferWriter()));
+        Assert.Equal(JcsThrowingBufferWriter.Message, ex.Message);
+    }
+
+    [Fact]
+    public void JsonElement_From_Disposed_Document_Throws_ObjectDisposedException()
+    {
+        // A disposed JsonDocument is a caller error, not invalid JSON content.
+        var document = JsonDocument.Parse("{\"a\":\"x\"}");
+        var element = document.RootElement;
+        document.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => JcsCanonicalizer.Canonicalize(element));
+    }
 }
 
 internal sealed record JcsTestPayload(string FirstName, double Amount);
@@ -933,3 +1027,38 @@ internal sealed record JcsTestPayload(string FirstName, double Amount);
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
 [JsonSerializable(typeof(JcsTestPayload))]
 internal sealed partial class CamelCaseJcsTestContext : JsonSerializerContext;
+
+
+internal sealed class JcsCountingLink(int[] counter, JcsCountingLink? next)
+{
+    public JcsCountingLink? Next
+    {
+        get
+        {
+            counter[0]++;
+            return next;
+        }
+    }
+}
+
+internal sealed record JcsRawJson(string Json);
+
+internal sealed class JcsRawJsonConverter : JsonConverter<JcsRawJson>
+{
+    public override JcsRawJson Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        => throw new NotSupportedException();
+
+    public override void Write(Utf8JsonWriter writer, JcsRawJson value, JsonSerializerOptions options)
+        => writer.WriteRawValue(value.Json);
+}
+
+internal sealed class JcsThrowingBufferWriter : IBufferWriter<byte>
+{
+    public const string Message = "destination failure";
+
+    public void Advance(int count) => throw new InvalidOperationException(Message);
+
+    public Memory<byte> GetMemory(int sizeHint = 0) => throw new InvalidOperationException(Message);
+
+    public Span<byte> GetSpan(int sizeHint = 0) => throw new InvalidOperationException(Message);
+}
