@@ -52,7 +52,17 @@ CI restores in locked mode. The workflows run `dotnet restore NetCid.sln --locke
 
 Locked mode does not re-check `resolved` versions. It accepts any resolved version that satisfies the requested range, provided the content hash matches. So the `ci` and `release` workflows also run `dotnet restore NetCid.sln --force-evaluate` and fail if any committed lock file differs from that fresh resolution.
 
-Locked mode is deliberately not set in `Directory.Packages.props`, so a plain local `dotnet restore` rewrites any lock file that has drifted. Commit those changes. To check your tree the way CI will, run `dotnet restore NetCid.sln --locked-mode`.
+Locked mode is deliberately not set in `Directory.Packages.props`, so a plain local `dotnet restore` rewrites any lock file that has drifted. Commit those changes.
+
+To check your lock files the way CI does, start from a clean checkout, or stage the lock-file changes you intend to commit, then run:
+
+```bash
+dotnet restore NetCid.sln --locked-mode
+dotnet restore NetCid.sln --force-evaluate
+git diff --exit-code -- '*packages.lock.json'
+```
+
+The locked restore catches a props version that no longer matches a lock file. The re-resolution and the diff catch a `resolved` version that differs from a fresh resolution, which the locked restore alone accepts. `git diff` compares against the index, so unstaged lock-file edits would be overwritten and compared against themselves.
 
 To bump a package version:
 
@@ -70,7 +80,7 @@ If CI fails with `NU1004`, or the "Verify lock files match a fresh resolution" s
 
 `.github/dependabot.yml` is configured to open weekly PRs against the NuGet ecosystem (and GitHub Actions versions). Test-tooling bumps (`xunit*`, `Microsoft.NET.Test.Sdk`, `coverlet.*`) are grouped into a single PR. Dependabot regenerates the affected lock files and commits them in the same PR.
 
-Do not add `<RestoreLockedMode>true</RestoreLockedMode>` to `Directory.Packages.props` or any project file. Dependabot changes a version and then restores, and in locked mode that restore fails with `NU1004`. Dependabot then drops the update silently, and the run still reports success. From June to December 2026 no NuGet update PR was opened for this reason ([#24](https://github.com/OpaqAI/net-cid/issues/24)).
+Do not add `<RestoreLockedMode>true</RestoreLockedMode>` to `Directory.Packages.props` or any project file. Dependabot changes a version and then restores, and in locked mode that restore fails with `NU1004`. Dependabot then drops the update silently, and the run still reports success. From June to December 2026 no NuGet update PR was opened for this reason ([#24](https://github.com/OpaqAI/net-cid/issues/24)). The `ci` workflow's "Check that build files do not force locked mode" step fails if any project evaluates `RestoreLockedMode` to `true`.
 
 ### Known review gap
 

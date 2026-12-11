@@ -23,6 +23,24 @@ jobs:
         with:
           global-json-file: global.json
 
+      # The restore steps below request locked mode explicitly, so they stay green if a build
+      # file forces it too. But Dependabot's restore cannot override a build-file setting: it
+      # fails with NU1004 after each version bump and silently drops the update (#24). Fail if
+      # any project evaluates RestoreLockedMode to true without an override.
+      - name: Check that build files do not force locked mode
+        run: |
+          set -euo pipefail
+          status=0
+          for proj in $(git ls-files '*.csproj'); do
+            value="$(dotnet msbuild "$proj" -getProperty:RestoreLockedMode | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+            echo "$proj: RestoreLockedMode='$value'"
+            if [ "$value" = "true" ]; then
+              echo "::error file=$proj::RestoreLockedMode evaluates to true without an override. Remove it from the build files; CI requests locked mode on the command line (see contributors.md)."
+              status=1
+            fi
+          done
+          exit $status
+
       - name: Restore
         run: dotnet restore NetCid.sln --locked-mode --tl:off
 
