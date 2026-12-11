@@ -23,8 +23,37 @@ jobs:
         with:
           global-json-file: global.json
 
+      # The restore steps below request locked mode explicitly, so they stay green if a build
+      # file forces it too. But Dependabot's restore cannot override a build-file setting: it
+      # fails with NU1004 after each version bump and silently drops the update (#24). Fail if
+      # any project evaluates RestoreLockedMode to true without an override.
+      - name: Check that build files do not force locked mode
+        run: |
+          set -euo pipefail
+          status=0
+          for proj in $(git ls-files '*.csproj'); do
+            value="$(dotnet msbuild "$proj" -getProperty:RestoreLockedMode | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+            echo "$proj: RestoreLockedMode='$value'"
+            if [ "$value" = "true" ]; then
+              echo "::error file=$proj::RestoreLockedMode evaluates to true without an override. Remove it from the build files; CI requests locked mode on the command line (see contributors.md)."
+              status=1
+            fi
+          done
+          exit $status
+
       - name: Restore
         run: dotnet restore NetCid.sln --locked-mode --tl:off
+
+      # Locked mode checks requested versions and content hashes, but it accepts any `resolved`
+      # version that satisfies the requested range, so a hand-edited lock file can repin a
+      # package. Re-resolve from scratch and fail if any committed lock file differs.
+      - name: Verify lock files match a fresh resolution
+        run: |
+          dotnet restore NetCid.sln --force-evaluate --tl:off
+          if ! git diff --exit-code -- '*packages.lock.json'; then
+            echo "::error::packages.lock.json differs from a fresh resolution. Run 'dotnet restore NetCid.sln --force-evaluate' and commit the result."
+            exit 1
+          fi
 
       - name: Build
         run: dotnet build NetCid.sln -c Release --no-restore --tl:off
@@ -51,7 +80,7 @@ jobs:
           DOTNET_CLI_UI_LANGUAGE: en
         run: |
           set -euo pipefail
-          out="$(dotnet list NetCid.sln package --vulnerable --include-transitive)"
+          out="$(dotnet list NetCid.sln package --vulnerable --include-transitive --no-restore)"
           echo "$out"
           if printf '%s\n' "$out" | grep -qiE 'has the following vulnerable packages|https?://github\.com/advisories/'; then
             echo "::error::Vulnerable packages detected"
@@ -81,8 +110,11 @@ jobs:
         with:
           global-json-file: global.json
 
+      # The publish restores NetCid through its ProjectReference. RestoreLockedMode=true makes
+      # that restore use NetCid's lock file. The smoke-test project has no lock file, so the
+      # property does not affect it.
       - name: Publish (native AOT)
-        run: dotnet publish NetCid.AotSmokeTest/NetCid.AotSmokeTest.csproj -c Release -o aot-smoke --tl:off
+        run: dotnet publish NetCid.AotSmokeTest/NetCid.AotSmokeTest.csproj -c Release -o aot-smoke --tl:off -p:RestoreLockedMode=true
 
       - name: Run
         run: ./aot-smoke/NetCid.AotSmokeTest

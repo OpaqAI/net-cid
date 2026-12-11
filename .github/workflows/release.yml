@@ -27,6 +27,16 @@ jobs:
       - name: Restore
         run: dotnet restore NetCid.sln --locked-mode --tl:off
 
+      # Same check as ci.yml: locked mode accepts any `resolved` version within the requested
+      # range, so fail if a committed lock file differs from a fresh resolution.
+      - name: Verify lock files match a fresh resolution
+        run: |
+          dotnet restore NetCid.sln --force-evaluate --tl:off
+          if ! git diff --exit-code -- '*packages.lock.json'; then
+            echo "::error::packages.lock.json differs from a fresh resolution. Run 'dotnet restore NetCid.sln --force-evaluate' and commit the result."
+            exit 1
+          fi
+
       - name: Build
         run: dotnet build NetCid.sln -c Release --no-restore --tl:off
 

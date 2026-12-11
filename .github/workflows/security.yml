@@ -52,7 +52,7 @@ jobs:
           DOTNET_CLI_UI_LANGUAGE: en
         run: |
           set -euo pipefail
-          out="$(dotnet list NetCid.sln package --vulnerable --include-transitive)"
+          out="$(dotnet list NetCid.sln package --vulnerable --include-transitive --no-restore)"
           echo "$out"
           if printf '%s\n' "$out" | grep -qiE 'has the following vulnerable packages|https?://github\.com/advisories/'; then
             echo "::error::Vulnerable packages detected"
