@@ -1061,6 +1061,89 @@ public sealed class JcsCanonicalizerTests
             Assert.Throws<ObjectDisposedException>(() => JcsCanonicalizer.Canonicalize(nested));
         }
     }
+
+    // --- Exceptions raised while a JsonNode is written. System.Text.Json reports a value it cannot
+    // write with JsonException, NotSupportedException, ArgumentException, FormatException or
+    // InvalidOperationException; all of them surface as JcsFormatException, also when a wrapped
+    // CLR object's getter or custom converter throws them. Any other exception from caller code
+    // propagates unchanged.
+
+    public static TheoryData<string, object?> UnsupportedClrMembers => new()
+    {
+        { "System.Type", typeof(int) },
+        { "IntPtr", (nint)1 },
+    };
+
+    [Theory]
+    [MemberData(nameof(UnsupportedClrMembers))]
+    public void WrappedClrObject_Unsupported_Member_Type_Throws_JcsFormatException(string label, object? value)
+    {
+        // 1.6.0 let System.Text.Json's NotSupportedException escape.
+        JsonNode node = JsonValue.Create(new Dictionary<string, object?> { ["m"] = value })!;
+
+        var ex = Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(node));
+        Assert.IsType<NotSupportedException>(ex.InnerException);
+        Assert.Throws<JcsFormatException>(() => Cid.FromCanonicalJson(node));
+        Assert.NotNull(label);
+    }
+
+    public static TheoryData<string, Exception> ConverterSerializationFailures => new()
+    {
+        { "NotSupportedException", new NotSupportedException("converter") },
+        { "FormatException", new FormatException("converter") },
+        { "ArgumentException", new ArgumentException("converter", "value") },
+        { "ArgumentOutOfRangeException", new ArgumentOutOfRangeException("value", "converter") },
+        { "InvalidOperationException", new InvalidOperationException("converter") },
+        { "JsonException", new JsonException("converter") },
+    };
+
+    [Theory]
+    [MemberData(nameof(ConverterSerializationFailures))]
+    public void WrappedClrObject_Converter_Serialization_Failure_Throws_JcsFormatException(string label, Exception thrown)
+    {
+        JsonNode node = JcsDelegateConverter.CreateValue(_ => throw thrown);
+
+        var ex = Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(node));
+        Assert.StartsWith("JSON value cannot be serialized for canonicalization", ex.Message);
+        Assert.IsType(thrown.GetType(), ex.InnerException);
+        Assert.Equal("converter", ex.InnerException!.Message.Split(' ')[0].TrimEnd('.'));
+        Assert.NotNull(label);
+    }
+
+    [Fact]
+    public void WrappedClrObject_Converter_ArgumentException_Is_Not_Reported_As_NaN()
+    {
+        // System.Text.Json reports NaN/±infinity with a plain ArgumentException, indistinguishable
+        // from any other ArgumentException raised while writing (here, an empty raw value). The
+        // message must not claim the value is NaN; it names NaN/infinity only as an example.
+        JsonNode node = JcsDelegateConverter.CreateValue(writer => writer.WriteRawValue(""));
+
+        var ex = Assert.Throws<JcsFormatException>(() => JcsCanonicalizer.Canonicalize(node));
+        Assert.DoesNotContain("contains NaN", ex.Message);
+        Assert.IsType<ArgumentException>(ex.InnerException);
+    }
+
+    public static TheoryData<string, Exception> ConverterExceptionsThatPropagate => new()
+    {
+        // Not a serialization signal: a bug in caller code reaches the caller as is.
+        { "caller bug", new JcsCallerBugException("converter bug") },
+        // Already the documented type (e.g. a nested canonicalization); not wrapped again,
+        // although JcsFormatException is a FormatException.
+        { "JcsFormatException", new JcsFormatException("nested") },
+        // A caller error, although ObjectDisposedException is an InvalidOperationException.
+        { "ObjectDisposedException", new ObjectDisposedException("resource") },
+    };
+
+    [Theory]
+    [MemberData(nameof(ConverterExceptionsThatPropagate))]
+    public void WrappedClrObject_Converter_Other_Exception_Propagates_Unchanged(string label, Exception thrown)
+    {
+        JsonNode node = JcsDelegateConverter.CreateValue(_ => throw thrown);
+
+        var ex = Assert.ThrowsAny<Exception>(() => JcsCanonicalizer.Canonicalize(node));
+        Assert.Same(thrown, ex);
+        Assert.NotNull(label);
+    }
 }
 
 internal sealed record JcsTestPayload(string FirstName, double Amount);
@@ -1103,3 +1186,22 @@ internal sealed class JcsThrowingBufferWriter : IBufferWriter<byte>
 
     public Span<byte> GetSpan(int sizeHint = 0) => throw new InvalidOperationException(Message);
 }
+
+internal sealed class JcsDelegateBox;
+
+internal sealed class JcsDelegateConverter(Action<Utf8JsonWriter> write) : JsonConverter<JcsDelegateBox>
+{
+    public static JsonValue CreateValue(Action<Utf8JsonWriter> write)
+    {
+        var options = new JsonSerializerOptions { Converters = { new JcsDelegateConverter(write) }, TypeInfoResolver = new DefaultJsonTypeInfoResolver() };
+        return JsonValue.Create(new JcsDelegateBox(), (JsonTypeInfo<JcsDelegateBox>)options.GetTypeInfo(typeof(JcsDelegateBox)))!;
+    }
+
+    public override JcsDelegateBox Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        => throw new NotSupportedException();
+
+    public override void Write(Utf8JsonWriter writer, JcsDelegateBox value, JsonSerializerOptions options)
+        => write(writer);
+}
+
+internal sealed class JcsCallerBugException(string message) : Exception(message);

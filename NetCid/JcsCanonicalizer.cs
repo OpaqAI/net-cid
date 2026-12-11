@@ -41,6 +41,17 @@ namespace NetCid;
 /// values with source-generated metadata, e.g. <c>JsonValue.Create(value, MyContext.Default.MyType)</c>.
 /// </para>
 /// <para>
+/// If such a value cannot be serialized, canonicalization throws <see cref="JcsFormatException"/>
+/// with the original exception as <see cref="Exception.InnerException"/>. This covers every exception
+/// type System.Text.Json uses to report a value it cannot write — <see cref="JsonException"/>,
+/// <see cref="NotSupportedException"/> (e.g. a <see cref="Type"/> or <see cref="IntPtr"/> member),
+/// <see cref="ArgumentException"/> (e.g. <c>NaN</c>), <see cref="FormatException"/> and
+/// <see cref="InvalidOperationException"/> — including when the value's property getters or custom
+/// converters throw them. Any other exception from that caller code, and
+/// <see cref="ObjectDisposedException"/> for a <see cref="JsonElement"/> whose
+/// <see cref="JsonDocument"/> was disposed, propagates unchanged.
+/// </para>
+/// <para>
 /// Object member names must be unique. RFC 8785 builds on I-JSON (RFC 7493 §2.3), which
 /// forbids duplicate member names; duplicates — which <see cref="JsonDocument"/> preserves —
 /// throw <see cref="JcsFormatException"/> rather than producing ambiguous, non-canonical
@@ -102,6 +113,7 @@ public static class JcsCanonicalizer
     /// or <c>±infinity</c> — has duplicate object member names, nests deeper than the
     /// supported limit of 64 levels, or
     /// canonicalizes to more than <see cref="DefaultMaxOutputByteLength"/> bytes.
+    /// A <see cref="JsonValue"/> wrapping a CLR object that cannot be serialized also throws it; see the remarks on <see cref="JcsCanonicalizer"/>.
     /// </exception>
     public static byte[] Canonicalize(JsonNode? node)
         => Canonicalize(node, DefaultMaxOutputByteLength);
@@ -116,6 +128,7 @@ public static class JcsCanonicalizer
     /// The node contains a value JCS cannot represent deterministically, has duplicate object member
     /// names, nests deeper than the supported limit of 64 levels, or canonicalizes to more than
     /// <paramref name="maxOutputBytes"/> bytes.
+    /// A <see cref="JsonValue"/> wrapping a CLR object that cannot be serialized also throws it; see the remarks on <see cref="JcsCanonicalizer"/>.
     /// </exception>
     public static byte[] Canonicalize(JsonNode? node, int maxOutputBytes)
     {
@@ -169,6 +182,7 @@ public static class JcsCanonicalizer
     /// The node contains a value JCS cannot represent deterministically, has duplicate object member
     /// names, nests deeper than the supported limit of 64 levels, or canonicalizes to more than
     /// <see cref="DefaultMaxOutputByteLength"/> bytes.
+    /// A <see cref="JsonValue"/> wrapping a CLR object that cannot be serialized also throws it; see the remarks on <see cref="JcsCanonicalizer"/>.
     /// </exception>
     public static void Canonicalize(JsonNode? node, IBufferWriter<byte> destination)
         => Canonicalize(node, destination, DefaultMaxOutputByteLength);
@@ -183,6 +197,7 @@ public static class JcsCanonicalizer
     /// The node contains a value JCS cannot represent deterministically, has duplicate object member
     /// names, nests deeper than the supported limit of 64 levels, or canonicalizes to more than
     /// <paramref name="maxOutputBytes"/> bytes.
+    /// A <see cref="JsonValue"/> wrapping a CLR object that cannot be serialized also throws it; see the remarks on <see cref="JcsCanonicalizer"/>.
     /// </exception>
     public static void Canonicalize(JsonNode? node, IBufferWriter<byte> destination, int maxOutputBytes)
     {
@@ -238,29 +253,43 @@ public static class JcsCanonicalizer
 
             document = JsonDocument.Parse(staging.WrittenMemory, DocumentOptions);
         }
-        catch (Exception ex) when (ex is JsonException or (InvalidOperationException and not ObjectDisposedException))
+        catch (Exception ex) when (ex is JsonException
+            or NotSupportedException
+            or (FormatException and not JcsFormatException)
+            or (InvalidOperationException and not ObjectDisposedException))
         {
-            // JsonException: a JsonValue wrapping a CLR object that cannot be written (e.g. an
-            // object cycle or a depth limit in its own metadata), or written JSON nested past the
-            // depth limit (the re-parse rejects it). InvalidOperationException (other than
-            // ObjectDisposedException, which propagates as a caller error): writing reached
-            // WriterOptions.MaxDepth, or a parsed object that ValidateNode had to skip (see
-            // ValidateNode) holds an unpaired surrogate. A parsed object whose dictionary could
-            // not be built writes its original element, and JsonDocument.Parse keeps duplicate
-            // names, so an exact duplicate still reaches WriteObject below and is reported with its
-            // key-naming message (RFC 8785 / RFC 7493).
+            // The exception types System.Text.Json uses to report a value it cannot write — also
+            // when a wrapped CLR object's getter or custom converter throws them — surface as
+            // JcsFormatException with the original as InnerException:
+            // - JsonException: e.g. an object cycle or a depth limit in the value's own metadata,
+            //   or written JSON nested past the depth limit (the re-parse rejects it).
+            // - NotSupportedException: a member type System.Text.Json cannot serialize (e.g.
+            //   System.Type or IntPtr).
+            // - FormatException: a converter could not format a value. JcsFormatException is a
+            //   FormatException too and propagates as is.
+            // - InvalidOperationException: writing reached WriterOptions.MaxDepth, a converter left
+            //   the writer in an invalid state, or a parsed object that ValidateNode had to skip
+            //   (see ValidateNode) holds an unpaired surrogate. ObjectDisposedException means the
+            //   caller disposed a JsonDocument and propagates as a caller error.
+            // Any other exception from caller code propagates unchanged.
+            // A parsed object whose dictionary could not be built writes its original element, and
+            // JsonDocument.Parse keeps duplicate names, so an exact duplicate still reaches
+            // WriteObject below and is reported with its key-naming message (RFC 8785 / RFC 7493).
             throw new JcsFormatException(
                 "JSON value cannot be serialized for canonicalization.", ex);
         }
         catch (ArgumentException ex)
         {
-            // System.Text.Json's signal for NaN/±infinity hidden inside a JsonValue wrapping a
-            // raw CLR object (e.g. a Dictionary/POCO), which ValidateNode cannot see into; it
-            // must surface as JcsFormatException like every other unrepresentable-number path
-            // (#47). Distinct from the colliding-member-name ArgumentException, which ValidateNode
-            // handles per object.
+            // Utf8JsonWriter rejects a value with a plain ArgumentException. The usual cause is
+            // NaN/±infinity inside a JsonValue wrapping a CLR object (e.g. a Dictionary/POCO),
+            // which ValidateNode cannot see into (#47); others include an empty raw value written
+            // by a converter, or a converter's own ArgumentException. System.Text.Json offers
+            // nothing but message text to tell them apart, so the message names NaN/infinity only
+            // as an example. Distinct from the colliding-member-name ArgumentException, which
+            // ValidateNode handles per object.
             throw new JcsFormatException(
-                "JSON value contains NaN or infinity, which cannot be canonicalized.", ex);
+                "JSON value cannot be serialized for canonicalization: a value was rejected while writing it, such as NaN or infinity, which JSON cannot represent.",
+                ex);
         }
 
         // Not wrapped in a catch: decoding failures are translated where each string is read
