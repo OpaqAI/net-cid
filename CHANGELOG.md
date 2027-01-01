@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.8.0] - 2027-01-01
 
 ### Added
 
@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `Multikey.Encode` and `Multikey.TryDecode` used to refuse codecs `0x120d` and `0x1212`, and now accept them at the lengths above. Code that treats a successful decode as "one of the key types I support" should check the returned codec ([#74](https://github.com/OpaqAI/net-cid/issues/74)).
+- Package validation baseline raised from `1.6.0` to `1.7.0`, the last published version, so `dotnet pack` now guards the entire 1.7.0 public API. 1.8.0 only adds API and passes with no suppressions ([#49](https://github.com/OpaqAI/net-cid/issues/49)).
 
 ## [1.7.0] - 2026-12-10
 
@@ -155,7 +156,8 @@ This release was staged as 1.6.1 until it shipped. It is numbered 1.7.0 because 
 - SHA-256 and SHA-512 multihash support
 - Core multicodec constants (raw, dag-pb, dag-cbor, etc.)
 
-[Unreleased]: https://github.com/OpaqAI/net-cid/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/OpaqAI/net-cid/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/OpaqAI/net-cid/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/OpaqAI/net-cid/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/OpaqAI/net-cid/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/OpaqAI/net-cid/compare/v1.4.0...v1.5.0
