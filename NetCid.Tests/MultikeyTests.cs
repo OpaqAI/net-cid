@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace NetCid.Tests;
 
 public sealed class MultikeyTests
@@ -12,6 +15,8 @@ public sealed class MultikeyTests
         { Multicodec.P521Pub, 67 },
         { Multicodec.Bls12381G1Pub, 48 },
         { Multicodec.Bls12381G2Pub, 96 },
+        { Multicodec.MlKem1024Pub, 1568 },
+        { Multicodec.MlDsa87Pub, 2592 },
     };
 
     [Theory]
@@ -50,6 +55,19 @@ public sealed class MultikeyTests
         Assert.Equal("keyCodec", ex.ParamName);
     }
 
+    [Theory]
+    [MemberData(nameof(KeyCodecsAndLengths))]
+    public void Encode_UnknownCodecMessage_NamesEverySupportedCodec(ulong codec, int expectedLength)
+    {
+        Assert.True(expectedLength > 0);
+        Assert.True(Multicodec.TryGetName(codec, out var name));
+
+        var ex = Assert.Throws<ArgumentException>(
+            () => Multikey.Encode(Multicodec.Raw, new byte[32]));
+
+        Assert.Contains(name!, ex.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Encode_Throws_OnContentCodecDagPb()
     {
@@ -63,12 +81,65 @@ public sealed class MultikeyTests
     [MemberData(nameof(KeyCodecsAndLengths))]
     public void Encode_Throws_OnWrongKeyLength(ulong codec, int expectedLength)
     {
-        var wrong = new byte[expectedLength + 1];
+        foreach (var length in new[] { expectedLength - 1, expectedLength + 1 })
+        {
+            var wrong = DeterministicKey(codec, length);
 
-        var ex = Assert.Throws<ArgumentException>(
-            () => Multikey.Encode(codec, wrong));
+            var ex = Assert.Throws<ArgumentException>(
+                () => Multikey.Encode(codec, wrong));
 
-        Assert.Equal("rawKey", ex.ParamName);
+            Assert.Equal("rawKey", ex.ParamName);
+            Assert.Contains($"{length} does not match the expected {expectedLength} bytes", ex.Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(KeyCodecsAndLengths))]
+    public void Decode_Rejects_KeyOneByteShortOrLong(ulong codec, int expectedLength)
+    {
+        foreach (var length in new[] { expectedLength - 1, expectedLength + 1 })
+        {
+            // Built without Multikey.Encode, which would refuse the length itself.
+            var prefixed = Multicodec.Prefix(codec, DeterministicKey(codec, length));
+            var multibase = Multibase.Encode(prefixed, MultibaseEncoding.Base58Btc, includePrefix: true);
+
+            // The text itself decodes, so the refusal below comes from the key length and not
+            // from Multibase.DefaultMaxInputLength.
+            Assert.True(Multibase.TryDecode(multibase, out _, out _));
+
+            Assert.False(Multikey.TryDecode(multibase, out var decodedCodec, out var decodedKey));
+            Assert.Equal(0UL, decodedCodec);
+            Assert.Null(decodedKey);
+            Assert.Throws<CidFormatException>(() => Multikey.Decode(multibase));
+        }
+    }
+
+    [Theory]
+    [InlineData(
+        Multicodec.MlKem1024Pub, 1568, 2145, "zmsXduVKYquV98Yc", "286rUZBKhCgFN9b5",
+        "21d13c645a46a418f6b5e4b0051d85e118134e6da9ff2384502e4c00d9db5b55")]
+    [InlineData(
+        Multicodec.MlDsa87Pub, 2592, 3544, "z5fh9o6ZKh64yDm1", "A5GUzm97zwDwMS3h",
+        "85bb853d123cc75c63da0382afa69f41d402d0b434dab47f8751d222b5bffa78")]
+    public void PostQuantumKeys_MatchKnownAnswers_WithinDefaultInputLimit(
+        ulong codec, int keyLength, int textLength, string head, string tail, string textSha256)
+    {
+        // The expected text was produced by a separate base58btc implementation (Python integers),
+        // not by NetCid. It is pinned by its ends and SHA-256 because the full text is thousands of
+        // characters. Raw key: byte i is (i + 1) modulo 256. See issue #74.
+        var rawKey = DeterministicKey(codec, keyLength);
+
+        var multibase = Multikey.Encode(codec, rawKey);
+
+        Assert.Equal(textLength, multibase.Length);
+        Assert.True(multibase.Length <= Multibase.DefaultMaxInputLength);
+        Assert.StartsWith(head, multibase, StringComparison.Ordinal);
+        Assert.EndsWith(tail, multibase, StringComparison.Ordinal);
+        Assert.Equal(textSha256, Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes(multibase))));
+
+        var (decodedCodec, decodedKey) = Multikey.Decode(multibase);
+        Assert.Equal(codec, decodedCodec);
+        Assert.Equal(rawKey, decodedKey);
     }
 
     [Fact]
@@ -262,9 +333,11 @@ public sealed class MultikeyTests
     [InlineData(Multicodec.X25519Pub, 32)]
     [InlineData(Multicodec.Bls12381G1Pub, 48)]
     [InlineData(Multicodec.Bls12381G2Pub, 96)]
+    [InlineData(Multicodec.MlKem1024Pub, 1568)]
+    [InlineData(Multicodec.MlDsa87Pub, 2592)]
     public void NonSec1KeyTypes_AcceptAnyLeadingByte(ulong codec, int length)
     {
-        // ed25519/x25519/BLS keys are not SEC1 points — the prefix guard must not apply (#45).
+        // These keys are not SEC1 points — the prefix guard must not apply (#45, #74).
         foreach (var leading in new byte[] { 0x00, 0x04, 0xFF })
         {
             var rawKey = DeterministicKey(codec, length);

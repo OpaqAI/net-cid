@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] - 2027-01-01
+
+### Added
+
+- `Multicodec.MlKem1024Pub` (`mlkem-1024-pub`, `0x120d`) and `Multicodec.MlDsa87Pub` (`mldsa-87-pub`, `0x1212`), the public-key codecs for ML-KEM-1024 (FIPS 203) and ML-DSA-87 (FIPS 204). `Multikey` now encodes and decodes both, so they can be written as `publicKeyMultibase` values and `did:key` identifiers. The raw key must be exactly 1568 or 2592 bytes. `Multikey` checks the codec and length only; whether the bytes are a valid key, including the FIPS 203 modulus check, is for the cryptographic library to decide. An ML-DSA-87 Multikey is 3,544 characters, within the default `Multibase.DefaultMaxInputLength` of 4,096, which is unchanged. Both codes have status `draft` in the multicodec registry, like NetCid's other key-type codecs ([#74](https://github.com/OpaqAI/net-cid/issues/74)).
+
+### Changed
+
+- `Multikey.Encode` and `Multikey.TryDecode` used to refuse codecs `0x120d` and `0x1212`, and now accept them at the lengths above. Code that treats a successful decode as "one of the key types I support" should check the returned codec ([#74](https://github.com/OpaqAI/net-cid/issues/74)).
+- Package validation baseline raised from `1.6.0` to `1.7.0`, the last published version, so `dotnet pack` now guards the entire 1.7.0 public API. 1.8.0 only adds API and passes with no suppressions ([#49](https://github.com/OpaqAI/net-cid/issues/49)).
+
 ## [1.7.0] - 2026-12-10
 
 This release was staged as 1.6.1 until it shipped. It is numbered 1.7.0 because `Multihash.EncodeBase58Btc` is new public API, a MINOR change under Semantic Versioning.
@@ -145,7 +156,8 @@ This release was staged as 1.6.1 until it shipped. It is numbered 1.7.0 because 
 - SHA-256 and SHA-512 multihash support
 - Core multicodec constants (raw, dag-pb, dag-cbor, etc.)
 
-[Unreleased]: https://github.com/OpaqAI/net-cid/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/OpaqAI/net-cid/compare/v1.8.0...HEAD
+[1.8.0]: https://github.com/OpaqAI/net-cid/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/OpaqAI/net-cid/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/OpaqAI/net-cid/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/OpaqAI/net-cid/compare/v1.4.0...v1.5.0

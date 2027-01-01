@@ -19,9 +19,13 @@ NetCid is open source under the [Apache License 2.0](LICENSE) and is sponsored b
   - `base36` lower/upper (`k` / `K`)
   - `base64url` (`u`)
 - Multicodec constants for common CID codecs (`raw`, `dag-pb`, `dag-cbor`, etc.)
-- Multicodec key-type constants (`ed25519-pub`, `p256-pub`, `secp256k1-pub`, etc.)
+- Multicodec key-type constants (`ed25519-pub`, `p256-pub`, `secp256k1-pub`, etc.), including two post-quantum public keys:
+  - `mlkem-1024-pub` (`0x120d`): ML-KEM-1024, FIPS 203, 1568 bytes
+  - `mldsa-87-pub` (`0x1212`): ML-DSA-87, FIPS 204, 2592 bytes
+
+  Both have status `draft` in the [multicodec registry](https://github.com/multiformats/multicodec/blob/master/table.csv), like the other key types listed here.
 - Multicodec prefix/decode API for varint-tagged byte buffers
-- `Multikey` — encode/decode W3C Controlled Identifiers `publicKeyMultibase` (base58btc(varint(keyCodec) ‖ rawKey)) with per-codec key-length validation; one call replaces the manual `Multicodec.Prefix` + `Multibase.Encode` dance for `did:key` construction
+- `Multikey` — encode/decode W3C Controlled Identifiers `publicKeyMultibase` (base58btc(varint(keyCodec) ‖ rawKey)) with per-codec key-length validation; one call replaces the manual `Multicodec.Prefix` + `Multibase.Encode` dance for `did:key` construction. It checks the encoding, not whether the bytes are a valid public key; that stays with your cryptographic library
 - `JcsCanonicalizer` — RFC 8785 JSON Canonicalization Scheme for stable content-addressing of JSON values, and `Cid.FromCanonicalJson` convenience
 
 For the full list of specifications this library implements, the version/reference each targets, the governing body, and that specification's standardization status, see [`SPECIFICATIONS.md`](SPECIFICATIONS.md).

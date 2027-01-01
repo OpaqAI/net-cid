@@ -5,16 +5,28 @@ namespace NetCid;
 /// and the equivalent <c>did:key</c> identifier encoding:
 /// <c>publicKeyMultibase = base58btc( varint(keyCodec) || rawPublicKey )</c>.
 /// </summary>
+/// <remarks>
+/// These helpers check the encoding, not the key: the codec, the raw-key length and, for the
+/// elliptic-curve codecs that use SEC1 points, the compressed-point form. Whether the bytes are a
+/// valid public key is for the cryptographic library to decide, for example the FIPS 203 modulus
+/// check on an ML-KEM encapsulation key.
+/// </remarks>
 public static class Multikey
 {
     /// <summary>
     /// Encode a raw public key of the given key-type multicodec as a Multikey
     /// <c>publicKeyMultibase</c> string (base58btc, leading <c>'z'</c>).
     /// </summary>
-    /// <param name="keyCodec">One of the eight supported key-type multicodecs.</param>
+    /// <param name="keyCodec">A supported key-type multicodec: <see cref="Multicodec.Ed25519Pub"/>,
+    /// <see cref="Multicodec.X25519Pub"/>, <see cref="Multicodec.Secp256k1Pub"/>,
+    /// <see cref="Multicodec.P256Pub"/>, <see cref="Multicodec.P384Pub"/>,
+    /// <see cref="Multicodec.P521Pub"/>, <see cref="Multicodec.Bls12381G1Pub"/>,
+    /// <see cref="Multicodec.Bls12381G2Pub"/>, <see cref="Multicodec.MlKem1024Pub"/> or
+    /// <see cref="Multicodec.MlDsa87Pub"/>.</param>
     /// <param name="rawKey">Raw public-key bytes. Edwards/Montgomery curves use their raw
     /// 32-byte encoding; NIST P-curves and secp256k1 use compressed-point form; BLS keys
-    /// use their canonical 48-/96-byte serialization.</param>
+    /// use their canonical 48-/96-byte serialization; ML-KEM-1024 uses the 1568-byte FIPS 203
+    /// encapsulation key and ML-DSA-87 the 2592-byte FIPS 204 public key.</param>
     /// <exception cref="ArgumentException">
     /// <paramref name="keyCodec"/> is not a supported key-type multicodec,
     /// <paramref name="rawKey"/> has the wrong length for that codec, or — for the
@@ -103,6 +115,8 @@ public static class Multikey
         Multicodec.P521Pub => 67,
         Multicodec.Bls12381G1Pub => 48,
         Multicodec.Bls12381G2Pub => 96,
+        Multicodec.MlKem1024Pub => 1568,
+        Multicodec.MlDsa87Pub => 2592,
         _ => -1,
     };
 
@@ -114,7 +128,7 @@ public static class Multikey
     /// The four Weierstrass-curve codecs whose raw key is a SEC1 point. The W3C Controlled
     /// Identifiers / vc-di-ecdsa specs mandate the compressed form, whose first byte is the
     /// sign prefix 0x02 or 0x03; any other prefix (e.g. 0x04 uncompressed) MUST be rejected.
-    /// Edwards/Montgomery (ed25519/x25519) and BLS keys have no SEC1 prefix.
+    /// Edwards/Montgomery (ed25519/x25519), BLS, ML-KEM and ML-DSA keys have no SEC1 prefix.
     /// </summary>
     private static bool IsSec1PointCodec(ulong codec) => codec is
         Multicodec.Secp256k1Pub or Multicodec.P256Pub or Multicodec.P384Pub or Multicodec.P521Pub;
@@ -168,7 +182,7 @@ public static class Multikey
         var name = Multicodec.TryGetName(codec, out var n) ? $"{n} (0x{codec:X})" : $"0x{codec:X}";
         throw new ArgumentException(
             $"Multicodec {name} is not a supported Multikey key type. " +
-            "Supported codecs: ed25519-pub, x25519-pub, secp256k1-pub, p256-pub, p384-pub, p521-pub, bls12_381-g1-pub, bls12_381-g2-pub.",
+            "Supported codecs: ed25519-pub, x25519-pub, secp256k1-pub, p256-pub, p384-pub, p521-pub, bls12_381-g1-pub, bls12_381-g2-pub, mlkem-1024-pub, mldsa-87-pub.",
             paramName);
     }
 

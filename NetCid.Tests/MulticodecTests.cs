@@ -11,6 +11,8 @@ public sealed class MulticodecTests
     [InlineData(Multicodec.P256Pub, "p256-pub")]
     [InlineData(Multicodec.P384Pub, "p384-pub")]
     [InlineData(Multicodec.P521Pub, "p521-pub")]
+    [InlineData(Multicodec.MlKem1024Pub, "mlkem-1024-pub")]
+    [InlineData(Multicodec.MlDsa87Pub, "mldsa-87-pub")]
     public void TryGetName_ReturnsNameForKeyType(ulong code, string expectedName)
     {
         Assert.True(Multicodec.TryGetName(code, out var name));
@@ -26,6 +28,8 @@ public sealed class MulticodecTests
     [InlineData("p256-pub", Multicodec.P256Pub)]
     [InlineData("p384-pub", Multicodec.P384Pub)]
     [InlineData("p521-pub", Multicodec.P521Pub)]
+    [InlineData("mlkem-1024-pub", Multicodec.MlKem1024Pub)]
+    [InlineData("mldsa-87-pub", Multicodec.MlDsa87Pub)]
     public void TryGetCode_ReturnsCodeForKeyType(string name, ulong expectedCode)
     {
         Assert.True(Multicodec.TryGetCode(name, out var code));
@@ -54,6 +58,18 @@ public sealed class MulticodecTests
     }
 
     [Theory]
+    [InlineData("mlkem-1024-pub", 0x120DUL, new byte[] { 0x8D, 0x24, 0xAA, 0xBB })]
+    [InlineData("mldsa-87-pub", 0x1212UL, new byte[] { 0x92, 0x24, 0xAA, 0xBB })]
+    public void PostQuantumKeyCodecs_MatchTheRegistry(string name, ulong registryCode, byte[] expectedPrefixed)
+    {
+        // Literal codes from multiformats/multicodec table.csv, so a wrong constant cannot pass by
+        // agreeing with itself. See issue #74.
+        Assert.True(Multicodec.TryGetCode(name, out var code));
+        Assert.Equal(registryCode, code);
+        Assert.Equal(expectedPrefixed, Multicodec.Prefix(code, new byte[] { 0xAA, 0xBB }));
+    }
+
+    [Theory]
     [InlineData(Multicodec.Secp256k1Pub)]
     [InlineData(Multicodec.Bls12381G1Pub)]
     [InlineData(Multicodec.Bls12381G2Pub)]
@@ -62,6 +78,8 @@ public sealed class MulticodecTests
     [InlineData(Multicodec.P256Pub)]
     [InlineData(Multicodec.P384Pub)]
     [InlineData(Multicodec.P521Pub)]
+    [InlineData(Multicodec.MlKem1024Pub)]
+    [InlineData(Multicodec.MlDsa87Pub)]
     public void PrefixDecode_RoundTrip(ulong codec)
     {
         var rawBytes = new byte[] { 0x01, 0x02, 0x03, 0x04, 0x05 };

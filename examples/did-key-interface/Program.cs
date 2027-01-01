@@ -41,3 +41,19 @@ var (codec2, recoveredKey2) = Multicodec.Decode(decodedFromBase64Url);
 Console.WriteLine($"  Detected encoding:      {encoding2}");
 Console.WriteLine($"  Round-trip matches:     {rawPublicKey.AsSpan().SequenceEqual(recoveredKey2)}");
 Console.WriteLine($"  Multikey rejects it:    {!Multikey.TryDecode(base64UrlEncoded, out _, out _)}");
+
+// --- Step 4: A post-quantum key (ML-DSA-87, 2592 bytes) ---
+// Random bytes stand in for a real key: Multikey checks the codec and the length, not the key itself.
+
+Console.WriteLine("\n=== Post-quantum did:key (ML-DSA-87) ===\n");
+
+var rawMlDsaKey = new byte[2592];
+Random.Shared.NextBytes(rawMlDsaKey);
+
+var mlDsaMultikey = Multikey.Encode(Multicodec.MlDsa87Pub, rawMlDsaKey);
+Console.WriteLine($"  did:key identifier:     did:key:{mlDsaMultikey[..24]}... ({mlDsaMultikey.Length} characters after did:key:)");
+
+var (mlDsaCodec, recoveredMlDsaKey) = Multikey.Decode(mlDsaMultikey);
+Multicodec.TryGetName(mlDsaCodec, out var mlDsaCodecName);
+Console.WriteLine($"  Key type codec:         0x{mlDsaCodec:X} ({mlDsaCodecName})");
+Console.WriteLine($"  Keys match:             {rawMlDsaKey.AsSpan().SequenceEqual(recoveredMlDsaKey)}");
