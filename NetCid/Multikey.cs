@@ -3,19 +3,31 @@ namespace NetCid;
 /// <summary>
 /// Helpers for the W3C Controlled Identifiers 1.0 Multikey verification method
 /// and the equivalent <c>did:key</c> identifier encoding:
-/// <c>publicKeyMultibase = base58btc( varint(keyCodec) || rawPublicKey )</c>.
+/// <c>publicKeyMultibase = multibase( varint(keyCodec) || rawPublicKey )</c>.
 /// </summary>
 /// <remarks>
+/// <para>
+/// Each codec has exactly one multibase, so each key has exactly one text value. ML-DSA-87 uses
+/// base64url (leading <c>'u'</c>), which the <c>did:key</c> specification requires for it. Every
+/// other supported codec uses base58btc (leading <c>'z'</c>).
+/// </para>
+/// <para>
+/// The <c>did:key</c> specification defines no form for ML-KEM-1024. Its Multikey value is meant
+/// for a DID document's <c>keyAgreement</c> entry, not for a <c>did:key</c> identifier.
+/// </para>
+/// <para>
 /// These helpers check the encoding, not the key: the codec, the raw-key length and, for the
 /// elliptic-curve codecs that use SEC1 points, the compressed-point form. Whether the bytes are a
 /// valid public key is for the cryptographic library to decide, for example the FIPS 203 modulus
 /// check on an ML-KEM encapsulation key.
+/// </para>
 /// </remarks>
 public static class Multikey
 {
     /// <summary>
     /// Encode a raw public key of the given key-type multicodec as a Multikey
-    /// <c>publicKeyMultibase</c> string (base58btc, leading <c>'z'</c>).
+    /// <c>publicKeyMultibase</c> string, in the multibase for that codec: base64url
+    /// (leading <c>'u'</c>) for ML-DSA-87, base58btc (leading <c>'z'</c>) for all others.
     /// </summary>
     /// <param name="keyCodec">A supported key-type multicodec: <see cref="Multicodec.Ed25519Pub"/>,
     /// <see cref="Multicodec.X25519Pub"/>, <see cref="Multicodec.Secp256k1Pub"/>,
@@ -39,13 +51,13 @@ public static class Multikey
         EnsureKeyLength(keyCodec, rawKey.Length, nameof(rawKey));
         EnsureEcPointShape(keyCodec, rawKey, nameof(rawKey));
         var prefixed = Multicodec.Prefix(keyCodec, rawKey);
-        return Multibase.Encode(prefixed, MultibaseEncoding.Base58Btc, includePrefix: true);
+        return Multibase.Encode(prefixed, EncodingFor(keyCodec), includePrefix: true);
     }
 
     /// <summary>
     /// Decode a Multikey <c>publicKeyMultibase</c> string into its key-type multicodec
-    /// and raw public key. Validates the multibase prefix, multicodec category, and
-    /// per-codec key length.
+    /// and raw public key. Validates the multicodec category, and the multibase and key
+    /// length that codec requires.
     /// </summary>
     /// <exception cref="CidFormatException">The input is not a valid Multikey value.</exception>
     public static (ulong KeyCodec, byte[] RawKey) Decode(string publicKeyMultibase)
@@ -60,8 +72,9 @@ public static class Multikey
 
     /// <summary>
     /// Try to decode a Multikey <c>publicKeyMultibase</c> string. Returns <see langword="false"/>
-    /// for any non-base58btc multibase, any non-key-type multicodec, any payload whose raw
-    /// length does not match the codec, or — for the secp256k1/P-256/P-384/P-521 codecs — a raw
+    /// for any non-key-type multicodec, any multibase other than the one the codec uses (base64url
+    /// for ML-DSA-87, base58btc for all others), any payload whose raw length does not match the
+    /// codec, or — for the secp256k1/P-256/P-384/P-521 codecs — a raw
     /// key that is not a SEC1 compressed point (leading byte 0x02/0x03).
     /// </summary>
     public static bool TryDecode(string publicKeyMultibase, out ulong keyCodec, out byte[]? rawKey)
@@ -74,17 +87,18 @@ public static class Multikey
             return false;
         }
 
-        if (encoding != MultibaseEncoding.Base58Btc)
-        {
-            return false;
-        }
-
         if (!Multicodec.TryDecode(bytes, out var codec, out var raw))
         {
             return false;
         }
 
         if (!IsKnownKeyType(codec))
+        {
+            return false;
+        }
+
+        // One multibase per codec, so that a key cannot have two accepted text values.
+        if (encoding != EncodingFor(codec))
         {
             return false;
         }
@@ -119,6 +133,14 @@ public static class Multikey
         Multicodec.MlDsa87Pub => 2592,
         _ => -1,
     };
+
+    /// <summary>
+    /// The one multibase a supported codec's Multikey text uses. The did:key specification pins
+    /// the multibase header per key type: <c>'u'</c> for ML-DSA, <c>'z'</c> for the curve keys it
+    /// lists. It has no entry for ML-KEM-1024, which uses <c>'z'</c> like the other Multikeys (#74).
+    /// </summary>
+    private static MultibaseEncoding EncodingFor(ulong codec) =>
+        codec == Multicodec.MlDsa87Pub ? MultibaseEncoding.Base64Url : MultibaseEncoding.Base58Btc;
 
     private static bool IsKnownKeyType(ulong codec) => ExpectedLength(codec) >= 0;
 

@@ -2,6 +2,13 @@ namespace NetCid.Tests;
 
 public sealed class MultibaseTests
 {
+    [Fact]
+    public void DefaultMaxInputLength_Is4096()
+    {
+        // Documented, and large enough for every Multikey that NetCid supports (#74).
+        Assert.Equal(4096, Multibase.DefaultMaxInputLength);
+    }
+
     private const string KnownCidBytesHex = "015512206e6ff7950a36187a801613426e858dce686cd7d7e3c0fc42ee0330072d245c95";
     private const string KnownCidBase58 = "zb2rhe5P4gXftAwvA4eXQ5HJwsER2owDyS9sKaQRRVQPn93bA";
     private const string KnownCidBase32 = "bafkreidon73zkcrwdb5iafqtijxildoonbwnpv7dyd6ef3qdgads2jc4su";
