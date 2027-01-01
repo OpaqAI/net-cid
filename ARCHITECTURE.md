@@ -57,7 +57,7 @@ The library also serves as a shared foundation for higher-level protocols that d
 | `MultihashDigest` | `NetCid/MultihashDigest.cs` | Immutable model representing a multihash: `[varint(code)][varint(digestLength)][digest]`. Provides `Sha2_256()` and `Sha2_512()` factory methods. |
 | `Multihash` | `NetCid/Multihash.cs` | Static `Encode()` / `Decode()` / `TryDecode()` helpers over the raw multihash byte form (`varint(code) || varint(length) || digest`), delegating to `MultihashDigest` for callers that want bytes/tuples rather than the model. |
 | `Multicodec` | `NetCid/Multicodec.cs` | Constants for content-type codecs (dag-pb, raw, etc.) and key-type codecs (ed25519-pub, p256-pub, etc.). Bidirectional name/code lookup table. `Prefix()` / `Decode()` / `TryDecode()` API for varint-tagging arbitrary byte buffers. |
-| `Multikey` | `NetCid/Multikey.cs` | W3C Controlled Identifiers Multikey / `did:key` `publicKeyMultibase` helpers. `Encode()` / `Decode()` / `TryDecode()` compose `Multicodec.Prefix` + `Multibase` (base58btc, strict) and add per-codec raw-key-length validation for the eight supported public-key codecs. |
+| `Multikey` | `NetCid/Multikey.cs` | W3C Controlled Identifiers Multikey / `did:key` `publicKeyMultibase` helpers. `Encode()` / `Decode()` / `TryDecode()` compose `Multicodec.Prefix` + `Multibase` (base58btc, strict) and add per-codec raw-key-length validation for the supported public-key codecs (Ed25519, X25519, secp256k1, P-256/384/521, BLS12-381 G1/G2, ML-KEM-1024, ML-DSA-87). |
 | `MultibaseEncoding` | `NetCid/MultibaseEncoding.cs` | Enum of supported base encodings. |
 | `Multibase` | `NetCid/Multibase.cs` | Encodes byte arrays to multibase-prefixed strings and decodes them back. Supports base32, base36, base58btc, and base64url. Auto-detects encoding from the single-character prefix on decode. |
 | `CidVersion` | `NetCid/CidVersion.cs` | Enum: `V0`, `V1`. |
@@ -118,7 +118,7 @@ Multibase.Encode(prefixed, Base58Btc) ← "z" + base58btc-encoded
 ```
 
 `Multikey.Encode(Ed25519Pub, rawKey)` is the one-call equivalent of the
-two middle steps — it also validates the codec is one of the eight
+two middle steps — it also validates the codec is one of the
 supported key types and that `rawKey.Length` matches that codec, so DID
 consumers get a single API instead of hand-assembling the prefix.
 

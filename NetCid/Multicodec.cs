@@ -41,6 +41,12 @@ public static class Multicodec
     public const ulong P384Pub = 0x1201;
     public const ulong P521Pub = 0x1202;
 
+    /// <summary><c>mlkem-1024-pub</c>: ML-KEM-1024 encapsulation (public) key, FIPS 203.</summary>
+    public const ulong MlKem1024Pub = 0x120D;
+
+    /// <summary><c>mldsa-87-pub</c>: ML-DSA-87 public key, FIPS 204.</summary>
+    public const ulong MlDsa87Pub = 0x1212;
+
     private static readonly IReadOnlyDictionary<ulong, string> NamesByCode = new ReadOnlyDictionary<ulong, string>(
         new Dictionary<ulong, string>
         {
@@ -74,7 +80,9 @@ public static class Multicodec
             [Ed25519Pub] = "ed25519-pub",
             [P256Pub] = "p256-pub",
             [P384Pub] = "p384-pub",
-            [P521Pub] = "p521-pub"
+            [P521Pub] = "p521-pub",
+            [MlKem1024Pub] = "mlkem-1024-pub",
+            [MlDsa87Pub] = "mldsa-87-pub"
         });
 
     private static readonly IReadOnlyDictionary<string, ulong> CodesByName = new ReadOnlyDictionary<string, ulong>(

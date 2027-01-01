@@ -24,7 +24,7 @@ Console.WriteLine($"CID with custom codec: {cid}");
 
 Console.WriteLine("\nKey-type multicodec lookups (name ↔ code):\n");
 
-var keyCodecs = new[] { "secp256k1-pub", "bls12_381-g1-pub", "bls12_381-g2-pub", "ed25519-pub", "p256-pub" };
+var keyCodecs = new[] { "secp256k1-pub", "bls12_381-g1-pub", "bls12_381-g2-pub", "ed25519-pub", "p256-pub", "mlkem-1024-pub", "mldsa-87-pub" };
 
 foreach (var name in keyCodecs)
 {
