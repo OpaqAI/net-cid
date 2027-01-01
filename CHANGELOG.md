@@ -9,11 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `Multicodec.MlKem1024Pub` (`mlkem-1024-pub`, `0x120d`) and `Multicodec.MlDsa87Pub` (`mldsa-87-pub`, `0x1212`), the public-key codecs for ML-KEM-1024 (FIPS 203) and ML-DSA-87 (FIPS 204). `Multikey` now encodes and decodes both, so they can be written as `publicKeyMultibase` values and `did:key` identifiers. The raw key must be exactly 1568 or 2592 bytes. `Multikey` checks the codec and length only; whether the bytes are a valid key, including the FIPS 203 modulus check, is for the cryptographic library to decide. An ML-DSA-87 Multikey is 3,544 characters, within the default `Multibase.DefaultMaxInputLength` of 4,096, which is unchanged. Both codes have status `draft` in the multicodec registry, like NetCid's other key-type codecs ([#74](https://github.com/OpaqAI/net-cid/issues/74)).
+- `Multicodec.MlKem1024Pub` (`mlkem-1024-pub`, `0x120d`) and `Multicodec.MlDsa87Pub` (`mldsa-87-pub`, `0x1212`), the public-key codecs for ML-KEM-1024 (FIPS 203) and ML-DSA-87 (FIPS 204). Both have status `draft` in the multicodec registry, like NetCid's other key-type codecs ([#74](https://github.com/OpaqAI/net-cid/issues/74)).
+- `Multikey` encodes and decodes both as `publicKeyMultibase` values. The raw key must be exactly 1568 or 2592 bytes. `Multikey` checks the codec, multibase and length only; whether the bytes are a valid key, including the FIPS 203 modulus check, is for the cryptographic library to decide. The two use different multibases, and decoding accepts only the one listed ([#74](https://github.com/OpaqAI/net-cid/issues/74)):
+  - **ML-DSA-87 uses base64url (`u`)**, 3,460 characters. The [did:key specification](https://w3c-ccg.github.io/did-key-spec/) requires this and rejects the base58btc form.
+  - **ML-KEM-1024 uses base58btc (`z`)**, 2,145 characters, as the [ToIP key conventions](https://github.com/trustoverip/dtgwg-trust-tasks-tf/blob/main/specs/keys/_shared/0.6/CONVENTIONS.md) require. Neither the W3C nor did:key has defined a form for this key yet ([w3c/cid#179](https://github.com/w3c/cid/issues/179)), so do not publish it as a `did:key`. If they choose base64url, NetCid will have to change.
+
+  Both fit the default `Multibase.DefaultMaxInputLength` of 4,096, which is unchanged.
 
 ### Changed
 
-- `Multikey.Encode` and `Multikey.TryDecode` used to refuse codecs `0x120d` and `0x1212`, and now accept them at the lengths above. Code that treats a successful decode as "one of the key types I support" should check the returned codec ([#74](https://github.com/OpaqAI/net-cid/issues/74)).
+- `Multikey.Encode` and `Multikey.TryDecode` used to refuse codecs `0x120d` and `0x1212`, and now accept them in the forms above. For ML-DSA-87 that means `Encode` can return text starting with `u`, not only `z`. Code that treats a successful decode as "one of the key types I support" should check the returned codec ([#74](https://github.com/OpaqAI/net-cid/issues/74)).
 - Package validation baseline raised from `1.6.0` to `1.7.0`, the last published version, so `dotnet pack` now guards the entire 1.7.0 public API. 1.8.0 only adds API and passes with no suppressions ([#49](https://github.com/OpaqAI/net-cid/issues/49)).
 
 ## [1.7.0] - 2026-12-10

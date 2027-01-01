@@ -25,7 +25,9 @@ NetCid is open source under the [Apache License 2.0](LICENSE) and is sponsored b
 
   Both have status `draft` in the [multicodec registry](https://github.com/multiformats/multicodec/blob/master/table.csv), like the other key types listed here.
 - Multicodec prefix/decode API for varint-tagged byte buffers
-- `Multikey` — encode/decode W3C Controlled Identifiers `publicKeyMultibase` (base58btc(varint(keyCodec) ‖ rawKey)) with per-codec key-length validation; one call replaces the manual `Multicodec.Prefix` + `Multibase.Encode` dance for `did:key` construction. It checks the encoding, not whether the bytes are a valid public key; that stays with your cryptographic library
+- `Multikey` — encode/decode W3C Controlled Identifiers `publicKeyMultibase` (multibase(varint(keyCodec) ‖ rawKey)) with per-codec key-length validation; one call replaces the manual `Multicodec.Prefix` + `Multibase.Encode` dance for `did:key` construction. It checks the encoding, not whether the bytes are a valid public key; that stays with your cryptographic library. Each codec has exactly one multibase, and decoding refuses any other:
+  - `mldsa-87-pub` uses base64url (`u`), as the [did:key specification](https://w3c-ccg.github.io/did-key-spec/) requires
+  - every other key type uses base58btc (`z`). For `mlkem-1024-pub` there is no W3C or did:key rule yet, so use its Multikey in a DID document's `keyAgreement`, not as a `did:key`
 - `JcsCanonicalizer` — RFC 8785 JSON Canonicalization Scheme for stable content-addressing of JSON values, and `Cid.FromCanonicalJson` convenience
 
 For the full list of specifications this library implements, the version/reference each targets, the governing body, and that specification's standardization status, see [`SPECIFICATIONS.md`](SPECIFICATIONS.md).

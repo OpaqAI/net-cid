@@ -27,7 +27,7 @@ public sealed class MultikeyTests
 
         var multibase = Multikey.Encode(codec, rawKey);
 
-        Assert.StartsWith("z", multibase, StringComparison.Ordinal);
+        Assert.Equal(Multibase.GetPrefix(ExpectedEncoding(codec)), multibase[0]);
 
         var (decodedCodec, decodedKey) = Multikey.Decode(multibase);
         Assert.Equal(codec, decodedCodec);
@@ -101,9 +101,9 @@ public sealed class MultikeyTests
         {
             // Built without Multikey.Encode, which would refuse the length itself.
             var prefixed = Multicodec.Prefix(codec, DeterministicKey(codec, length));
-            var multibase = Multibase.Encode(prefixed, MultibaseEncoding.Base58Btc, includePrefix: true);
+            var multibase = Multibase.Encode(prefixed, ExpectedEncoding(codec), includePrefix: true);
 
-            // The text itself decodes, so the refusal below comes from the key length and not
+            // The text itself decodes and uses the codec's own multibase, so the refusal below comes from the key length and not
             // from Multibase.DefaultMaxInputLength.
             Assert.True(Multibase.TryDecode(multibase, out _, out _));
 
@@ -114,32 +114,71 @@ public sealed class MultikeyTests
         }
     }
 
-    [Theory]
-    [InlineData(
-        Multicodec.MlKem1024Pub, 1568, 2145, "zmsXduVKYquV98Yc", "286rUZBKhCgFN9b5",
-        "21d13c645a46a418f6b5e4b0051d85e118134e6da9ff2384502e4c00d9db5b55")]
-    [InlineData(
-        Multicodec.MlDsa87Pub, 2592, 3544, "z5fh9o6ZKh64yDm1", "A5GUzm97zwDwMS3h",
-        "85bb853d123cc75c63da0382afa69f41d402d0b434dab47f8751d222b5bffa78")]
-    public void PostQuantumKeys_MatchKnownAnswers_WithinDefaultInputLimit(
-        ulong codec, int keyLength, int textLength, string head, string tail, string textSha256)
+    [Fact]
+    public void MlDsa87_MatchesTheDidKeySpecificationVector()
+    {
+        // The did:key specification requires base64url ('u') for ML-DSA-87 and an error for any
+        // other multibase, so the base58btc form of the same key must be refused. See issue #74.
+        var (codec, rawKey) = Multikey.Decode(DidKeySpecVectors.MlDsa87);
+
+        Assert.Equal(Multicodec.MlDsa87Pub, codec);
+        Assert.Equal(2592, rawKey.Length);
+        Assert.Equal(DidKeySpecVectors.MlDsa87, Multikey.Encode(codec, rawKey));
+        Assert.StartsWith("uki", DidKeySpecVectors.MlDsa87, StringComparison.Ordinal);
+        Assert.Equal(3460, DidKeySpecVectors.MlDsa87.Length);
+    }
+
+    [Fact]
+    public void MlKem1024_MatchesKnownAnswer()
     {
         // The expected text was produced by a separate base58btc implementation (Python integers),
         // not by NetCid. It is pinned by its ends and SHA-256 because the full text is thousands of
         // characters. Raw key: byte i is (i + 1) modulo 256. See issue #74.
-        var rawKey = DeterministicKey(codec, keyLength);
+        var multibase = Multikey.Encode(Multicodec.MlKem1024Pub, DeterministicKey(1568));
 
-        var multibase = Multikey.Encode(codec, rawKey);
+        Assert.Equal(2145, multibase.Length);
+        Assert.StartsWith("zmsXduVKYquV98Yc", multibase, StringComparison.Ordinal);
+        Assert.EndsWith("286rUZBKhCgFN9b5", multibase, StringComparison.Ordinal);
+        Assert.Equal(
+            "21d13c645a46a418f6b5e4b0051d85e118134e6da9ff2384502e4c00d9db5b55",
+            Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes(multibase))));
+    }
 
-        Assert.Equal(textLength, multibase.Length);
-        Assert.True(multibase.Length <= Multibase.DefaultMaxInputLength);
-        Assert.StartsWith(head, multibase, StringComparison.Ordinal);
-        Assert.EndsWith(tail, multibase, StringComparison.Ordinal);
-        Assert.Equal(textSha256, Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes(multibase))));
+    [Theory]
+    [MemberData(nameof(KeyCodecsAndLengths))]
+    public void TryDecode_Returns_False_ForEveryOtherMultibase(ulong codec, int expectedLength)
+    {
+        // A valid key in any multibase but its codec's own is refused, so each key has one text value.
+        var prefixed = Multicodec.Prefix(codec, DeterministicKey(codec, expectedLength));
 
-        var (decodedCodec, decodedKey) = Multikey.Decode(multibase);
-        Assert.Equal(codec, decodedCodec);
-        Assert.Equal(rawKey, decodedKey);
+        foreach (var encoding in Enum.GetValues<MultibaseEncoding>())
+        {
+            // Raised limit: the base32 form of an ML-DSA-87 key is longer than the default allows.
+            var multibase = Multibase.Encode(prefixed, encoding, includePrefix: true);
+            Assert.True(Multibase.TryDecode(multibase, out _, out _, maxInputLength: 8192));
+
+            Assert.Equal(encoding == ExpectedEncoding(codec), Multikey.TryDecode(multibase, out _, out _));
+        }
+    }
+
+    [Theory]
+    [InlineData(0x120BUL, 800)]  // mlkem-512-pub
+    [InlineData(0x120CUL, 1184)] // mlkem-768-pub
+    [InlineData(0x120EUL, 1216)] // mlkem-768-x25519-pub
+    [InlineData(0x1210UL, 1312)] // mldsa-44-pub
+    [InlineData(0x1211UL, 1952)] // mldsa-65-pub
+    public void UnsupportedPostQuantumCodecs_AreRefused(ulong codec, int registryLength)
+    {
+        var rawKey = DeterministicKey(registryLength);
+
+        var ex = Assert.Throws<ArgumentException>(() => Multikey.Encode(codec, rawKey));
+        Assert.Equal("keyCodec", ex.ParamName);
+
+        foreach (var encoding in new[] { MultibaseEncoding.Base58Btc, MultibaseEncoding.Base64Url })
+        {
+            var multibase = Multibase.Encode(Multicodec.Prefix(codec, rawKey), encoding, includePrefix: true);
+            Assert.False(Multikey.TryDecode(multibase, out _, out _));
+        }
     }
 
     [Fact]
@@ -167,7 +206,7 @@ public sealed class MultikeyTests
     [Fact]
     public void TryDecode_Returns_False_OnBase64UrlMultibase()
     {
-        // Multikey is base58btc only — base64url ('u') must be rejected even with a valid key payload.
+        // Ed25519 Multikeys are base58btc only — base64url ('u') must be rejected even with a valid key payload.
         var prefixed = Multicodec.Prefix(Multicodec.Ed25519Pub, DeterministicKey(32));
         var base64url = Multibase.Encode(prefixed, MultibaseEncoding.Base64Url, includePrefix: true);
 
@@ -350,6 +389,9 @@ public sealed class MultikeyTests
             Assert.Equal(rawKey, decodedKey);
         }
     }
+
+    private static MultibaseEncoding ExpectedEncoding(ulong codec) =>
+        codec == Multicodec.MlDsa87Pub ? MultibaseEncoding.Base64Url : MultibaseEncoding.Base58Btc;
 
     private static byte[] DeterministicKey(int length) => DeterministicKey(Multicodec.Ed25519Pub, length);
 

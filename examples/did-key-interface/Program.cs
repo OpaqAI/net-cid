@@ -27,7 +27,7 @@ Console.WriteLine($"  Recovered public key:   {Convert.ToHexString(recoveredKey)
 Console.WriteLine($"  Keys match:             {rawPublicKey.AsSpan().SequenceEqual(recoveredKey)}");
 
 // --- Step 3: base64url encoding for Data Integrity proofs ---
-// (Multikey itself is base58btc only; this shows the underlying primitives for non-Multikey use.)
+// (An Ed25519 Multikey is base58btc only; this shows the underlying primitives for non-Multikey use.)
 
 Console.WriteLine("\n=== Alternative encoding (base64url for Data Integrity) ===\n");
 
@@ -35,7 +35,7 @@ var prefixed = Multicodec.Prefix(Multicodec.Ed25519Pub, rawPublicKey);
 var base64UrlEncoded = Multibase.Encode(prefixed, MultibaseEncoding.Base64Url, includePrefix: true);
 Console.WriteLine($"  base64url (multibase):  {base64UrlEncoded}");
 
-// Round-trip verification (cannot use Multikey.Decode — it rejects non-base58btc)
+// Round-trip verification (cannot use Multikey.Decode — it rejects base64url for Ed25519)
 var decodedFromBase64Url = Multibase.Decode(base64UrlEncoded, out var encoding2);
 var (codec2, recoveredKey2) = Multicodec.Decode(decodedFromBase64Url);
 Console.WriteLine($"  Detected encoding:      {encoding2}");
@@ -43,6 +43,7 @@ Console.WriteLine($"  Round-trip matches:     {rawPublicKey.AsSpan().SequenceEqu
 Console.WriteLine($"  Multikey rejects it:    {!Multikey.TryDecode(base64UrlEncoded, out _, out _)}");
 
 // --- Step 4: A post-quantum key (ML-DSA-87, 2592 bytes) ---
+// The did:key specification requires base64url ('u') for ML-DSA-87; Multikey.Encode picks it for you.
 // Random bytes stand in for a real key: Multikey checks the codec and the length, not the key itself.
 
 Console.WriteLine("\n=== Post-quantum did:key (ML-DSA-87) ===\n");
